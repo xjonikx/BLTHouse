@@ -9,7 +9,8 @@
 <script src="live-config.js"></script>
 <script src="house-live.js?v=1"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="supabase-queue.js?v=3d4"></script>
+<script src="supabase-queue.js?v=5"></script>
+<script src="visits.js?v=5"></script>
 <script>
 window.sceneRoot=window.BLT_HOUSE_EXT.stateSupabaseUrl+'/storage/v1/object/public/blt-models/';
 let sceneRow=null,layoutTimer,unsaved=null;
@@ -18,21 +19,23 @@ window.syncScene=()=>{
  if(!frame?.applyPanel)return;
  if(typeof window.panelRoom==='undefined')return;
  const room=({family:'family',workshop:'shop',yard:'yard',shop_clothes:'yard',shop_goods:'yard'})[window.panelRoom]||'hall';
- const owner=!!sceneRow?.owner_house&&!!window.BLTHouseTwitch?.user;
- frame.applyPanel({room,owner,manifest:sceneRow?.manifest,layout:unsaved||sceneRow?.layout||{},text:sceneRow&&!sceneRow.public_house&&!owner?'Владелец закрыл дом':'Ожидаем 3D-модель из игры…'});
+ const owner=!!sceneRow?.owner_house&&sceneRow.owner_player_id===window.BLTHouseTwitch?.user?.login?.toLowerCase();
+ window.houseVisits(sceneRow,room,owner,frame);
 };
 window.sceneData=row=>{
  if(!row||row.house_id!==parseRoute().houseId||Number(row.ts)<Number(sceneRow?.ts||0))return;
+ const wasOwner=!!sceneRow?.owner_house;
  sceneRow=row;window.syncScene();
+ if(wasOwner!==!!row.owner_house)setFooter(row.owner_house?'Владелец · управление домом':'Просмотр дома');
 };
 let saving=Promise.resolve();
 window.saveLayout=layout=>{
- if(!sceneRow?.owner_house)return;
+ if(!isOwnerNow())return;
  unsaved=JSON.parse(JSON.stringify(layout));clearTimeout(layoutTimer);
  layoutTimer=setTimeout(()=>{
   const data=unsaved;
   saving=saving.then(()=>window.houseApi({op:'layout',house_id:sceneRow.house_id,layout:data})).then(()=>{
-   sceneRow.layout=data;if(unsaved===data)unsaved=null;
+   sceneRow.layout=data;if(unsaved===data){unsaved=null;setFooter('Расстановка сохранена в доме')}
   }).catch(()=>toast('Расстановка сохранилась только в этом браузере'));
  },400);
 };
@@ -410,7 +413,7 @@ header{
 <nav class="tabs" id="tabs"></nav>
 <div class="body">
   <section class="viewer">
-    <iframe id="homeFrame" title="Интерактивный дом" src="./house3d/index.html" style="border:1px solid #554f43;border-radius:13px;width:100%;height:100%;display:block"></iframe><div class="room-view" style="display:none!important">
+    <iframe id="homeFrame" title="Интерактивный дом" src="./house3d/index.html?v=5" style="border:1px solid #554f43;border-radius:13px;width:100%;height:100%;display:block"></iframe><div class="room-view" style="display:none!important">
       <div class="room-head">
         <div class="badge" id="sceneBadge">—</div>
         <div class="badge" id="sceneStatus">—</div>
@@ -583,6 +586,7 @@ function parseRoute(){
 
 function isOwnerNow(){
   if(HouseLive.enabled) return !!(HouseLive.online && house?.isOwnerViewer);
+  if(isQueueMode())return !!sceneRow?.owner_house&&sceneRow.owner_player_id===window.BLTHouseTwitch?.user?.login?.toLowerCase();
   const t = window.BLTHouseTwitch;
   return !!(t && t.isOwner && house && t.isOwner(house));
 }
@@ -609,7 +613,7 @@ function gameTsAgeMs(ts){
 }
 function isTsFresh(ts){
   const age = gameTsAgeMs(ts);
-  return age >= 0 && age < GAME_OFFLINE_MS;
+  return age >= -5000 && age < GAME_OFFLINE_MS;
 }
 function noteGameTs(ts){
   const n = normalizeGameTs(ts);
@@ -711,7 +715,7 @@ function queueStub(houseId, viewer){
   ];
   return {
     HouseId: houseId,
-    DisplayName: 'Дом ' + (viewer || houseId),
+    DisplayName: viewer?'Дом '+viewer:'Загрузка дома…',
     OwnerPlayerId: viewer || '',
     OwnerName: viewer || '—',
     LocationName: 'в игре',
@@ -866,20 +870,13 @@ function mergeShopFromIncoming(next){
 function applyPanelHouse(raw){
   const next = normalize(raw);
   if (isQueueMode()) {
-    const twitchSaysOwner = !!(window.BLTHouseTwitch && window.BLTHouseTwitch.isOwner(next));
-    // Keep game DTO inventory when Twitch login matches owner (do not wipe on race).
-    next.isOwnerViewer = twitchSaysOwner || !!next.isOwnerViewer;
+    next.isOwnerViewer = isOwnerNow();
     if (!next.isOwnerViewer) {
       next.gold = 0;
       next.heroInventory = [];
       next.shopItems = [];
     }
-    if (!next.actions || !next.actions.length) {
-      const r = parseRoute();
-      next.actions = queueStub(next.houseId, r.viewer).Actions.map(a=>({
-        id:a.Id, label:a.Label, room:a.Room, cost:a.Cost, available:true
-      }));
-    }
+    if(!next.isOwnerViewer)next.actions=[];
   }
   return next;
 }
@@ -2450,7 +2447,7 @@ function renderSide(){
       </div>
       <div style="margin-top:12px" class="btns">${actionsHtml('workshop')}</div>`;
   } else if(currentTab==='yard'){
-    html=`<div class="kicker">Животные</div><div class="list">${yardList()}</div>
+    html=`<div class="kicker">Животные</div><div class="list">${yardList()}</div>${house.pets?.length&&isOwnerNow()?`<button class="action" onclick="openPrompt({id:'pet_name',label:'Изменить кличку'})">Изменить кличку</button>`:''}
       <div style="margin-top:12px" class="btns">${actionsHtml('yard')}</div>`;
   } else if(currentTab==='shop_goods'||currentTab==='shop'){
     const n=(house.shopItems||[]).filter(it=>String(it.ShopKind||it.shopKind||'goods').toLowerCase()!=='clothes').length;
@@ -2482,6 +2479,7 @@ function renderSide(){
       <div style="margin-top:12px" class="btns">${actionsHtml('history')}</div>`;
   }
   box.innerHTML=html;
+  window.renderHouseVisitors?.();
   } catch (e) {
     console.error('renderSide', e);
     const box = document.getElementById('rightContent');
@@ -2507,7 +2505,7 @@ function peopleList(arr){
 function yardList(){
   const a=[];
   (house.mounts||[]).forEach(m=>a.push(`<div class="list-item">${drawAnimalImage(m,false)}<div class="txt"><b>${esc(m.Name||m.name)}</b><small>${esc(m.Bond||m.bond||'')} · ${esc(m.State||m.state||'')}</small></div></div>`));
-  (house.pets||[]).forEach(p=>a.push(`<div class="list-item">${drawAnimalImage(p,true)}<div class="txt"><b>${esc(p.Name||p.name)}</b><small>${esc(p.Kind||p.kind||'')} · ${esc(p.State||p.state||'')}</small></div></div>`));
+  (house.pets||[]).forEach(p=>a.push(`<div class="list-item"><div class="txt"><b>${esc(p.Name||p.name)}</b><small>${esc(({cat:'Кот',dog:'Собака',chicken:'Курица'})[p.Kind||p.kind]||'Питомец')}</small></div></div>`));
   return a.join('')||'<div class="list-item">Пока пусто</div>';
 }
 function storageList(){
@@ -2762,7 +2760,7 @@ function onAction(a){
     postAction('refresh_shop', { value: 'refresh' });
     return;
   }
-  if(a.id==='invite' || a.id==='rename'){
+  if(a.id==='invite' || a.id==='rename'||a.id==='pet_name'){
     openPrompt(a);
     return;
   }
@@ -2808,7 +2806,7 @@ function openConfirm(a){
 
 function openPrompt(a){
   pendingAction=a;
-  const field=a.id==='invite'?'имя гостя (Twitch)':'новое имя дома';
+  const field=a.id==='pet_name'?'кличку питомца':a.id==='invite'?'имя гостя (Twitch)':'новое имя дома';
   document.getElementById('modalTitle').textContent=a.label;
   document.getElementById('modalBody').innerHTML=
     `Введите ${field}:<br><br><input id="modalInput" style="width:100%;padding:8px;background:#1a1814;border:1px solid #6b5a40;color:#e8e0cf">`+
@@ -2930,11 +2928,7 @@ function toggleTwitchAuth(){
   const t=window.BLTHouseTwitch;
   if(!t) return;
   if(t.user){
-    t.logout();
-    if(HouseLive.enabled){HouseLive.disconnect();location.reload();return;}
-    updateAuthUi();
-    if (window.BLTHouseRealtime) window.BLTHouseRealtime.disconnect(true);
-    if(house){ house=applyPanelHouse(house); renderAll(); }
+    t.logout(); location.reload();
   } else t.login();
 }
 
@@ -2991,12 +2985,17 @@ async function startAtmosphere(){
   window.syncScene();
   purgeFatHouseCache();
 
-  try { await promiseTimeout(window.BLTHouseTwitch ? window.BLTHouseTwitch.init() : Promise.resolve(), 6000, null); } catch { setFooter("Вход через Twitch недоступен"); }
+  try {
+    const auth=window.BLTHouseTwitch?.init()||Promise.resolve();
+    if(await promiseTimeout(auth,6000,'pending')==='pending'){
+      auth.then(()=>{updateAuthUi();refresh(true)}).catch(()=>setFooter('Повтори вход через Twitch'));
+    }
+  } catch { setFooter('Вход через Twitch недоступен'); }
   updateAuthUi();
 
+  restoreHouseSearchIfMissing();
   const route = parseRoute();
   if (HouseLive.enabled) {
-    if (!route.houseId) restoreHouseSearchIfMissing();
     HouseLive.connect();
     const presence=()=>{if(parseRoute().houseId && useSupabaseAtmosphere() && twitchLoggedIn()) startAtmosphere().catch(()=>{});};
     if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',presence,{once:true});
@@ -3007,7 +3006,7 @@ async function startAtmosphere(){
     bootWithStub(route.houseId, route.viewer);
   }
 
-  refresh(true).catch(() => {});
+  if(!route.houseId||!useSupabaseQueue())refresh(true).catch(() => {});
 
   if (!gameStatusTimer) gameStatusTimer = setInterval(() => refreshGameStatusUi(), 5000);
 
@@ -3041,7 +3040,7 @@ async function startAtmosphere(){
       }),
       12000,
       false
-    ).catch(() => {});
+    ).then(ok=>{if(!ok||!sceneRow)refresh(true).catch(()=>{})}).catch(()=>refresh(true).catch(()=>{}));
     pollTimer = setInterval(() => refresh(false), 60000);
   } else {
     pollTimer = setInterval(() => refresh(false), 3000);

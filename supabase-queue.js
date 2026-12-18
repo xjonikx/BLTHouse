@@ -193,14 +193,15 @@
     if(!token)throw Error("Войди через Twitch");
     const r=await fetchWithTimeout(stateUrl()+"/functions/v1/house",{method:"POST",
      headers:{"Content-Type":"application/json","apikey":stateKey(),"x-twitch":token},body:JSON.stringify(body)});
-    if(!r.ok)throw Error("Панель · "+r.status+" · проверь вход Twitch и функцию house");
+    if(!r.ok)throw Error(({401:'Войдите в Twitch заново',403:'Действие доступно владельцу',409:'Обновите связь с игрой'})[r.status]||'Ошибка связи с домом · '+r.status);
     return r.json();
   };
   async function receive(row){
     if(!row)return null;
     const viewer=window.BLTHouseTwitch?.user?.login||"";
-    if(viewer&&viewer===row.owner_player_id&&window.BLTHouseTwitch?.token){
-      row=await window.houseApi({op:"view",house_id:row.house_id});
+    if(viewer&&viewer.toLowerCase()===row.owner_player_id&&window.BLTHouseTwitch?.token){
+      try{row=await window.houseApi({op:"view",house_id:row.house_id})}
+      catch(e){if(!window.ownerWarning){window.ownerWarning=true;toast('Доступен только просмотр. '+e.message)}}
     }
     if(!row||row.house_id!==parseRoute().houseId)return null;
     if(lastStateRow&&lastStateRow.ts>row.ts)return pickHouseFromRow(lastStateRow,viewer);

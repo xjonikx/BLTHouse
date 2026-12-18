@@ -32,7 +32,7 @@ const rooms={
  ]};
 const effects={drink:'За столом',toast:'Поднимает кубок',greet:'Приветствует',cheer:'Ликует',sit:'Сидит',rest:'Отдыхает',fire:'Разводит огонь',chest:'Открывает сундук',forge:'Куёт металл',rock:'Качает колыбель',reach:'Осматривает'};
 const cache=new Map();
-export async function createHome({scene,r,pivot,stage,loader,lite}){
+export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
  const camera=new T.OrthographicCamera(-5,5,4,-4,.1,80);
  let azimuth=.252,elevation=.49;
  function orbit(){
@@ -66,7 +66,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
  let room='hall',level=1,actual=1,editing=false,selected=null,objects=[],version=0,loaded=false;
  let mixer,hero,rig,playing,goal=[],target=null,act=null,t=0,yaw=0,localKey='',stamp='',saved={},fresh=false,hammer;
  const say=s=>$('hint').textContent=s;
- const normalHint=()=>say(editing?'Выбери предмет и нажми на свободное место.':((room==='yard'&&actual<4?'Предпросмотр двора · IV уровень. ':room==='shop'&&actual<3?'Предпросмотр мастерской · III уровень. ':'')+'Нажми на пол или предмет.'));
+ const normalHint=()=>say(!control?'Просмотр · для прогулки нужен свой открытый дом и вход через Twitch':editing?'Выбери предмет и нажми на свободное место.':((room==='yard'&&actual<4?'Предпросмотр двора · IV уровень. ':room==='shop'&&actual<3?'Предпросмотр мастерской · III уровень. ':'')+'Нажми на пол или предмет.'));
  const source=(key,path)=>{if(!cache.has(key))cache.set(key,loader.loadAsync('./room/'+path+'.glb').catch(e=>{cache.delete(key);throw e}));return cache.get(key)};
  const prop=name=>source(name,'prop-'+name);
  const motion=key=>source(key,'motion-anim_'+clips[key]);
@@ -170,13 +170,147 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
   const current=mixer;
   motion(key).then(g=>{if(current===mixer)actions[key]=mixer.clipAction(g.animations[0])}).catch(e=>say(e.message));
  }
+ let control=false,owner=false,desired=[],petSpec,pet,pendingPet;
+ const peers=new Map();
+ function report(clip='idle',point=pivot.position,item=''){
+   if(control)parent.reportMotion({x:point.x,z:point.z,yaw,clip,item});
+ }
+ function grip(model,hand,tool){
+   // In the game rig X points from wrist to knuckles and Z follows the thumb.
+   const finger=hand.children.find(n=>n.name==='r_finger0');
+   model.position.copy(finger?.position||vec(.084,.015,-.008)).multiplyScalar(.85);
+   model.position.y+=tool ? .021:.048;
+   model.rotation.set(tool?1.13:PI/2,tool?PI/2:0,0);
+   hand.add(model);
+ }
+ function disposeModel(obj){
+   obj.removeFromParent();
+   obj.traverse(n=>{
+    if(!n.isMesh)return;
+    n.skeleton?.dispose();n.geometry.dispose();
+    for(const t of Object.values(n.material))if(t?.isTexture)t.dispose();
+    for(const u of Object.values(n.material.userData.layers||{}))u.value?.dispose?.();
+    n.material.dispose();
+   });
+ }
+ function forget(p){
+   p.item?.removeFromParent();p.mix?.stopAllAction();
+   if(p.root)disposeModel(p.root);
+   peers.delete(p.id);
+ }
+ function pose(p,key){
+   if(p.key===key)return;
+   p.key=key;p.item?.removeFromParent();p.item=null;
+   const show=clip=>{
+     if(!p.root||p.key!==key||peers.get(p.id)!==p)return;
+     p.playing?.fadeOut(.16);
+     const a=p.playing=p.mix.clipAction(clip).reset().fadeIn(.16).play();
+     a.time=({sit:2.86,reach:3.2,forge:.38,idle:2})[key]||0;
+     const hand=p.rig.bones.find(n=>n.name==='r_hand');
+     if(!hand)return;
+     if(key==='forge'&&hammer){
+       p.item=hammer.clone();p.item.visible=true;grip(p.item,hand,true);
+     }else if(key==='drink'||key==='toast'){
+       prop('bd_sturgia_horn_cup').then(g=>{
+         if(p.key!==key||peers.get(p.id)!==p)return;
+         p.item=new T.Group();placeModel(g,p.item,0,0,0,.85,0,false);grip(p.item,hand,false);
+       }).catch(console.warn);
+     }
+   };
+   if(!clips[key])show(p.idle);
+   else motion(key).then(g=>show(g.animations[0])).catch(console.warn);
+ }
+ function applyMotion(p,v){
+   if(!p.root||p.seq===v.seq)return;
+   const dest=vec(v.x,.02,v.z);
+   p.yaw=v.yaw;
+   if(p.seq==null)p.root.position.copy(v.clip==='walk'?nearest({x:0,z:1.26}):dest);
+   p.seq=v.seq;
+   p.route=v.clip==='walk'?path(dest,p.root.position):[];
+   p.to=p.route.length?null:dest;
+   pose(p,v.clip);
+ }
+ function syncPeers(){
+   if(!loaded)return;
+   const byId=new Map(desired.map(d=>[d.id,d]));
+   for(const p of peers.values())if(!byId.has(p.id))forget(p);
+   for(const d of desired){
+     const key=d.id,mode=d.motion.mode||'civilian',msg=d.manifest.msg;
+     const outfit=JSON.stringify([msg.state.hero,msg.parts[mode],msg.looks[mode],mode]);
+     let p=peers.get(key);
+     if(p?.outfit!==outfit){
+       if(p)forget(p);
+       p={id:key,outfit};peers.set(key,p);
+       makePeer(d.manifest,mode).then(({group,hero,rig})=>{
+         if(peers.get(key)!==p){disposeModel(group);return}
+         p.root=new T.Group();p.root.add(group);scene.add(p.root);
+         p.mix=new T.AnimationMixer(hero.scene);p.idle=hero.animations[0];p.rig=rig;
+         p.playing=p.mix.clipAction(p.idle).play();
+         applyMotion(p,p.motion);
+       }).catch(e=>{if(peers.get(key)===p)forget(p);console.warn('Гость',e.message)});
+     }
+     p.motion=d.motion;applyMotion(p,p.motion);
+   }
+ }
+ function advance(p,dt,speed){
+   const dest=p.route[0];
+   if(!dest)return;
+   const pt=p.root.position,d=dist(pt,dest);
+   if(d>.001)p.yaw=Math.atan2(dest.x-pt.x,dest.z-pt.z);
+   if(d<=dt*speed+.005){pt.copy(dest);p.route.shift()}
+   else pt.lerp(dest,dt*speed/d);
+   p.root.rotation.y+=Math.atan2(Math.sin(p.yaw-p.root.rotation.y),Math.cos(p.yaw-p.root.rotation.y))*Math.min(1,dt*12);
+ }
+ function otherTick(dt){
+   for(const p of peers.values())if(p.root){
+     p.mix.update(dt);
+     if(p.route.length){
+       advance(p,dt,1.65);if(!p.route.length)pose(p,'idle');
+     }else{
+       if(p.to)p.root.position.lerp(p.to,Math.min(1,dt*8));
+       p.root.rotation.y+=Math.atan2(Math.sin(p.yaw-p.root.rotation.y),Math.cos(p.yaw-p.root.rotation.y))*Math.min(1,dt*12);
+     }
+     if(p.key==='forge'&&p.playing.time>1.67)p.playing.time=.4;
+     if(p.key==='sit'&&p.playing.time>19)p.playing.time=3.12;
+   }
+   if(!pet)return;
+   if(pet.route.length){
+     advance(pet,dt,1.55);
+     if(!pet.route.length){pet.walk?.stop();pet.idle?.play()}
+   }
+   pet.mix.update(dt);
+ }
+ function summon(){
+   if(!pet)return;
+   const at=pivot.position;
+   pet.route=path(vec(at.x-.76,.02,at.z+.1),pet.root.position);
+   if(pet.route.length){pet.idle?.stop();pet.walk?.play()}
+ }
+ function yardPet(){
+   const kind=room==='yard'&&petSpec?.Kind;
+   if(pet&&pet.kind!==kind){disposeModel(pet.root);pet=null}
+   if(!loaded||!['dog','cat','chicken'].includes(kind)||pet||pendingPet)return;
+   pendingPet=true;
+   loader.loadAsync('./room/'+kind+'.glb').then(g=>{
+      if(room!=='yard'||kind!==petSpec?.Kind){disposeModel(g.scene);return}
+      const root=new T.Group();root.add(g.scene);
+      g.scene.scale.multiplyScalar(kind==='dog' ? .73:.94);
+      const mix=new T.AnimationMixer(g.scene);
+      const action=k=>{const a=g.animations.find(c=>c.name.includes(k));return a&&mix.clipAction(a)};
+      const idle=action('idle'),walk=action('walk');
+      if(idle)idle.play();else if(walk){walk.play();walk.paused=true}
+      mix.update(0);g.scene.position.y-=new T.Box3().setFromObject(g.scene,true).min.y;
+      if(!idle&&walk){walk.stop();walk.paused=false}
+      root.position.copy(nearest({x:-1,z:.6}));scene.add(root);
+      pet={root,mix,kind,idle,walk,route:[]};
+   }).catch(console.warn).finally(()=>{pendingPet=false});
+ }
  function holdCup(){
   const owner=act;
   prop('bd_sturgia_horn_cup').then(g=>{
    const hand=rig?.bones.find(b=>b.name==='r_hand');
    if(!hand||owner!==act)return;
-   cup=new T.Group();placeModel(g,cup,0,0,0,.92,0,false);hand.add(cup);
-   cup.position.set(.01,.08,0);cup.rotation.x=PI/2;
+   cup=new T.Group();placeModel(g,cup,0,0,0,.85,0,false);grip(cup,hand,false);cup.visible=false;
   }).catch(e=>say(e.message));
  }
  function animate(key,fade=.25){
@@ -204,7 +338,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
   Math.abs(pivot.position.x-x)<o.dx+.26&&Math.abs(pivot.position.z-z)<o.dz+.26;
  function move(o,x,z){
   if(invalid(o,x,z)){say('Мало места. Выбери свободный участок пола.');return false}
-  o.group.position.set(x,0,z);save();say(o.title+' · расстановка сохранена в браузере');return true;
+  o.group.position.set(x,0,z);save();say(o.title+' · сохраняем расстановку…');return true;
  }
  function rotate(){
   if(!selected){say('Сначала выбери мебель.');return}
@@ -226,7 +360,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
  const bulbs=[];
  const ember=new T.IcosahedronGeometry(.6,0),fireMats=[0xff6723,0xffbc47,0xffdd85].map(color=>new T.MeshBasicMaterial({color,transparent:true,opacity:.83}));
  async function change(key){
-  const seq=++version;
+  const seq=++version;for(const p of peers.values())forget(p);
   loaded=false;edit(false);world.clear();objects=[];bulbs.length=0;room=key;camera.zoom=1;camera.updateProjectionMatrix();
   $('loading').hidden=false;$('loading').textContent='Открываем · '+labels[room];
   for(let b of $('rooms').children)b.classList.toggle('on',b.dataset.room===key);
@@ -301,14 +435,14 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    if(key==='shop'){
     if(hammer)hammer.removeFromParent();
     hammer=new T.Group();
-    placeModel(models.blacksmith_hammer_handle,hammer,0,.09,0,1,0,false).rotation.z=PI/2;
-    placeModel(models.blacksmith_hammer_tip,hammer,.01,.32,0,1,0,false);
+    placeModel(models.blacksmith_hammer_handle,hammer,0,.104,0,1,0,false);
+    placeModel(models.blacksmith_hammer_tip,hammer,0,.305,0,1,0,false);
     hammer.visible=false;
    }
    orbit();
-   const pos=nearest({x:.32,z:1.3});
+   const pos=nearest({x:control&&!owner?1.62:.36,z:1.26});
    pivot.position.set(pos.x,.02,pos.z);pivot.rotation.y=yaw=.18;
-   loaded=true;$('loading').hidden=true;document.body.dataset.room=key;
+   loaded=true;$('loading').hidden=true;document.body.dataset.room=key;syncPeers();yardPet();report();
    normalHint();
   }catch(e){if(seq===version){$('loading').hidden=true;$('error').textContent=e.message;console.error(e)}}
  }
@@ -324,8 +458,8 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
   }
   return best||pivot.position.clone();
  }
- function path(to){
-  const start=nearest(pivot.position),end=nearest(to);
+ function path(to,origin=pivot.position){
+  const start=nearest(origin),end=nearest(to);
   const id=p=>Math.round(p.x/step)+Math.round(p.z/step)*100;
   const queue=[start],came=new Map([[id(start),null]]);
   for(let k=0;k<queue.length;k++){
@@ -345,6 +479,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
   return [];
  }
  function go(p,o){
+  if(!control){say('Только просмотр · для прогулки нужен свой открытый дом и вход через Twitch.');return}
   stop();
   if(o?.id==='table'||o?.id==='family_table'){
    const seat=objects.find(i=>i.kind==='sit');
@@ -370,7 +505,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    }
   }
   if(!route.length||o&&dist(route.at(-1),p)>.68){say('К предмету не подойти. Освободи место перед ним.');return}
-  goal=route;target=o;
+  goal=route;target=o;report('walk',route.at(-1),o?.id);
   if(o){
    const key=({drink:'drink',sit:'sit',rest:'sit',forge:'forge',rock:'reach',reach:'reach',chest:'reach',fire:'reach'})[o.kind];
    prepare(key);
@@ -390,16 +525,16 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    if(clip==='drink')holdCup();
   }else if(o.kind==='forge'){
    clip='forge';const hand=rig?.bones.find(b=>b.name==='r_hand');
-   if(hand&&hammer){hand.add(hammer);hammer.visible=true}
+   if(hand&&hammer){grip(hammer,hand,true);hammer.visible=false}
   }else if(o.kind==='fire'){o.burning=!o.burning}
-  act.clip=clip;animate(clip);
+  act.clip=clip;animate(clip);report(clip,act.end||pivot.position,o.id);
   say(effects[o.kind]+' · '+o.title);
  }
  function tick(dt){
   t+=dt;
   for(let i=0;i<bulbs.length;i++)bulbs[i].intensity=3.5+.23*Math.sin(t*7+i)+.17*Math.sin(t*13);
   if(!loaded||!mixer)return;
-  mixer.update(dt);
+  mixer.update(dt);otherTick(dt);
   for(const o of objects)if(o.fire){
    const heat=o.burning?1:.32;
    o.fire.intensity=heat*(4+Math.sin(11*t)+.47*Math.cos(23*t));
@@ -413,7 +548,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    if(d>.001)yaw=Math.atan2(p.x-pivot.position.x,p.z-pivot.position.z);
    if(d<=dt*1.65+.005){pivot.position.copy(p);goal.shift()}
    else pivot.position.lerp(p,dt*1.65/d);
-   if(!goal.length){if(target)interact(target);else{animate('idle');normalHint()}}
+   if(!goal.length){if(target)interact(target);else{animate('idle');report();summon();normalHint()}}
    else animate('walk',.13);
   }
   if(act){
@@ -423,9 +558,12 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    if(o?.lid)o.lid.rotation.x=-1.42*T.MathUtils.smoothstep(elapsed,.1,.76);
    if(o?.kind==='rock')o.model.rotation.z=Math.sin(elapsed*3.3)*.10;
    if(actions[act.clip])animate(act.clip);
+   const held=playing===actions[act.clip]&&playing.getEffectiveWeight()>.6;
+   if(cup)cup.visible=held;
+   if(hammer)hammer.visible=held&&act.clip==='forge';
    if(act.clip==='forge'&&playing===actions.forge&&playing.time>1.67)playing.time=.4;
    if(act.clip==='sit'&&playing===actions.sit&&playing.time>19)playing.time=3.12;
-   if(!act.end&&elapsed>(act.clip==='toast'?11:act.clip==='cheer'?7:4.3)){stop();normalHint()}
+   if(!act.end&&elapsed>(act.clip==='toast'?11:act.clip==='cheer'?7:4.3)){stop();report();normalHint()}
   }
   pivot.rotation.y+=Math.atan2(Math.sin(yaw-pivot.rotation.y),Math.cos(yaw-pivot.rotation.y))*Math.min(1,dt*12);
  }
@@ -478,8 +616,8 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
  $('camera').onclick=()=>{azimuth=.252;elevation=.49;zoom(1);orbit()};
  $('pose').onchange=e=>{
   const key=e.target.value;e.target.value='';
-  if(!loaded||!key)return;
-  edit(false);if(key==='idle')return;
+  if(!control||!loaded||!key)return;
+  edit(false);report(key);if(key==='idle')return;
   act={clip:key,time:0};say(effects[key]);prepare(key);
   if(key==='toast')holdCup();
  };
@@ -496,7 +634,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    if(act)stop();
    for(const k of Object.keys(actions))delete actions[k];
    playing=actions.idle=mixer.clipAction(g.animations[0]);
-   motion('walk').then(x=>actions.walk=mixer.clipAction(x.animations[0])).catch(e=>say(e.message));
+   motion('walk').then(x=>{if(next===mixer)actions.walk=mixer.clipAction(x.animations[0])}).catch(e=>say(e.message));
   }
   const key='blthouse.layout.v1.'+(msg.home?.HouseId||msg.state.hero);
   const props=msg.home||{};
@@ -507,14 +645,19 @@ export async function createHome({scene,r,pivot,stage,loader,lite}){
    change(room);
   }
  }
- if(location.search.includes('check'))window.houseQA=()=>({room,loaded,azimuth,elevation,walking:goal.length,action:act?.clip,playing:playing?.getClip()?.name,pelvis:rig?.bones[0].position.z,at:playing?.time,position:pivot.position.toArray(),items:objects.map(o=>{
+ if(location.search.includes('check'))window.houseQA=()=>({room,loaded,control,peers:[...peers.values()].map(p=>[p.id,!!p.root,p.key,p.root?.position.toArray()]),pet:pet?.kind,grip:cup?.visible||hammer?.visible,azimuth,elevation,walking:goal.length,action:act?.clip,playing:playing?.getClip()?.name,pelvis:rig?.bones[0].position.z,at:playing?.time,position:pivot.position.toArray(),items:objects.map(o=>{
   const p=o.group.position.clone();p.y=o.h*.48;p.project(camera);const b=stage.getBoundingClientRect();return [o.id,b.left+(p.x+1)*b.width/2,b.top+(1-p.y)*b.height/2,o.group.position.toArray()];})});
- return {size,camera,tick,setHero,panel(key,owner,layout){
+ return {size,camera,tick,setHero,panel(state){
+   const {room:key,layout,pets}=state;
+   const changedControl=control!==state.control;
+   control=state.control;owner=state.owner;desired=state.peers;petSpec=pets[0];
+   $('pose').disabled=!control;
+   if(changedControl)stop();
    $('edit').hidden=!owner;
    if(!owner&&editing)edit(false);
    const next=JSON.stringify(layout||{});
    const changed=next!==JSON.stringify(saved);
    if(changed&&!editing)saved=JSON.parse(next);
-   if(localKey&&(key!==room||(changed&&!editing)))change(key);
+   if(localKey&&(changedControl||key!==room||(changed&&!editing)))change(key);else{syncPeers();yardPet()}
  }}
 }

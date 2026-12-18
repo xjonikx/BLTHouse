@@ -41,7 +41,7 @@ function trim(keep){
 }
 let current='',zoom=1,dist=4.2,drag,closeUp=false,revision=0,latest,mixer;
 
-const home=window.roomMode?await (await import('./home.js')).createHome({scene,r,pivot,stage,loader,lite}):null;
+const home=window.roomMode?await (await import('./home.js?v=5')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
 function size(){
  if(home){home.size();return}
  camera.aspect=stage.clientWidth/stage.clientHeight;
@@ -192,13 +192,9 @@ function shapeClothing(n,face){
  }
  pos.needsUpdate=true;n.geometry.computeBoundingSphere();n.userData.shape=w+'_'+b;
 }
-async function render(msg,mode,source){
- const tok=++revision,start=performance.now(),parts=msg.parts[mode],look=msg.looks[mode],face=look.face;
- skin=gradients[msg.gender];
- el('error').textContent='';
- try{
-  const loaded=await Promise.all(Object.entries(parts).map(async([k,id])=>[k,await asset(id)]));
-  if(tok!==revision)return;
+function assemble(loaded,msg,mode){
+  const look=msg.looks[mode],face=look.face;
+  skin=gradients[msg.gender];
   const hero=loaded.find(([k])=>k==='face')[1];
   let rig,head;
   hero.scene.traverse(n=>{
@@ -225,18 +221,38 @@ async function render(msg,mode,source){
    });
    group.add(g.scene);
   }
+
+  group.scale.setScalar(face?.scale||1);
+  return {group,hero,rig};
+}
+// Every visitor needs its own skeleton, mixer and mutable materials.
+async function makePeer(manifest,mode){
+ const {msg,assets}=manifest;
+ const loaded=await Promise.all(Object.entries(msg.parts[mode]).map(async([k,id])=>{
+   const bytes=await window.inflate(assets[quality+'+'+id]);
+   return [k,await loader.parseAsync(bytes,'')];
+ }));
+ return assemble(loaded,msg,mode);
+}
+async function render(msg,mode,source){
+ const tok=++revision,start=performance.now(),parts=msg.parts[mode],look=msg.looks[mode],face=look.face;
+ skin=gradients[msg.gender];
+ el('error').textContent='';
+ try{
+  const loaded=await Promise.all(Object.entries(parts).map(async([k,id])=>[k,await asset(id)]));
+  if(tok!==revision)return;
+  const {group,hero,rig}=assemble(loaded,msg,mode);
   if(mixer?.getRoot()!==hero.scene){
    mixer=new T.AnimationMixer(hero.scene);
    mixer.clipAction(hero.animations.find(c=>c.name.includes('idle'))).play();
    mixer.setTime(2);
   }
   pivot.clear();pivot.add(group);
-  const scale=face.scale||1;
-  group.scale.setScalar(scale);
-  activeRig=rig;if(home){home.setHero(group,mixer,hero,rig,msg);home.panel(panel.room,panel.owner,panel.layout);}else center(group);
+
+  activeRig=rig;if(home){home.setHero(group,mixer,hero,rig,msg);home.panel(panel);}else center(group);
   trim(Object.values(parts));
   if(!home)pivot.rotation.y=current?pivot.rotation.y:-.14;
-  current=mode;size();
+  current=mode;size();if(panel?.control)parent.reportMotion({mode});
   for(const k of ['civilian','battle'])el(k).classList.toggle('on',k===mode);
   el('badge').textContent=(mode==='civilian'?'Гражданская одежда':'Боевая экипировка')+(source==='local'?' · предпросмотр':'');
   el('info').textContent=['body','legs','gloves','head','cape'].map(k=>msg.state[mode][k]?.id).filter(Boolean).join('\n')+'\n\n'+[parts.hair,parts.beard,parts.brows].filter(Boolean).join('\n');
@@ -249,7 +265,7 @@ async function render(msg,mode,source){
   window.history3d.push(event);if(window.history3d.length>120)window.history3d.shift();
   console.log(JSON.stringify(event));
 
- }catch(e){if(tok===revision){el('error').textContent=e.message;console.error(e)}}
+ }catch(e){if(tok===revision){fingerprint="";stamp="";el('error').textContent=e.message;console.error(e)}}
 }
 window.history3d=[];
 for(const k of ['battle','civilian'])el(k).onclick=()=>{if(latest){fingerprint='';render(latest,k,'local')}};
@@ -285,12 +301,18 @@ function frame(){
 }
 let panel,stamp;
 window.applyPanel=(state)=>{
+ const changed=state.control!==panel?.control||state.owner!==panel?.owner;
  panel=state;
- if(!state.manifest){el('loading').hidden=false;el('loading').textContent=state.text;return}
- const {msg,assets}=state.manifest;
- if(stamp!==msg.time){
-  stamp=msg.time;window.bundle.assets=assets;accept(msg);
+ home.panel(state);
+ pivot.visible=!state.hide;
+ if(!state.manifest){
+   ++revision;latest=null;current=stamp=fingerprint='';pivot.clear();
+   el('loading').hidden=false;el('loading').textContent=state.text;return;
  }
- home.panel(state.room,state.owner,state.layout);
+ const {msg,assets}=state.manifest;
+ const key=[msg.state.hero,msg.time,msg.home.HouseLevel,state.control].join('|');
+ if(stamp!==key||changed){
+   stamp=key;window.bundle.assets=assets;accept(msg);
+ }
 };
 parent.syncScene();frame();
