@@ -188,53 +188,37 @@
     };
   }
 
-  function emitState(row) {
-    lastStateRow = row;
-    if (!stateHandlers || !stateHandlers.onState) return;
-    const twitch = window.BLTHouseTwitch || {};
-    const viewer = (twitch.user && twitch.user.login) || "";
-    const packed = pickHouseFromRow(row, viewer);
-    if (packed) stateHandlers.onState(packed);
+  window.houseApi=async body=>{
+    const token=window.BLTHouseTwitch?.token;
+    if(!token)throw Error("Войди через Twitch");
+    const r=await fetchWithTimeout(stateUrl()+"/functions/v1/house",{method:"POST",
+     headers:{"Content-Type":"application/json","apikey":stateKey(),"x-twitch":token},body:JSON.stringify(body)});
+    if(!r.ok)throw Error("Панель · "+r.status+" · проверь вход Twitch и функцию house");
+    return r.json();
+  };
+  async function receive(row){
+    if(!row)return null;
+    const viewer=window.BLTHouseTwitch?.user?.login||"";
+    if(viewer&&viewer===row.owner_player_id&&window.BLTHouseTwitch?.token){
+      row=await window.houseApi({op:"view",house_id:row.house_id});
+    }
+    if(!row||row.house_id!==parseRoute().houseId)return null;
+    if(lastStateRow&&lastStateRow.ts>row.ts)return pickHouseFromRow(lastStateRow,viewer);
+    lastStateRow=row;
+    window.sceneData(row);
+    return pickHouseFromRow(row,viewer);
   }
-
-  async function fetchStateRaw(houseId, viewer) {
-    const c = cfg();
-    const urlBase = stateUrl();
-    const key = stateKey();
-    if (!urlBase || !key || !houseId) return null;
-    const url =
-      urlBase.replace(/\/$/, "") +
-      "/rest/v1/blt_house_state?house_id=eq." +
-      encodeURIComponent(houseId) +
-      "&select=house_id,owner_player_id,ts,last_action_id,public_house,owner_house";
-    let res;
-    try {
-      res = await fetchWithTimeout(url, {
-        headers: {
-          apikey: key,
-          Authorization: "Bearer " + key,
-          Accept: "application/json",
-        },
-        cache: "no-store",
-      });
-    } catch (e) {
-      console.warn("blt state fetch", e);
-      return null;
-    }
-    if (!res.ok) return null;
-    let text = await res.text();
-    if (!text || text === "[]" || text === "null") return null;
-    text = stripHeavyStateJson(text);
-    let rows;
-    try {
-      rows = JSON.parse(text);
-    } catch (e) {
-      console.warn("blt state parse", e);
-      return null;
-    }
-    const row = Array.isArray(rows) ? rows[0] : rows;
-    lastStateRow = row;
-    return pickHouseFromRow(row, viewer);
+  async function emitState(row){
+    try{
+      const data=await receive(row);
+      if(data)stateHandlers?.onState?.(data);
+    }catch(e){console.warn("house update",e.message)}
+  }
+  async function fetchStateRaw(id){
+    if(!id)return null;
+    const {data,error}=await getClient().from("blt_house_public").select("*").eq("house_id",id).maybeSingle();
+    if(error)throw error;
+    return receive(data);
   }
 
   window.BLTHouseSupabaseQueue = {
@@ -267,13 +251,7 @@
         status: "pending",
         payload: messageObj,
       };
-      const { data, error } = await sb.from("blt_house_actions").insert(row).select("id").maybeSingle();
-      if (error) {
-        const err = new Error(error.message || "enqueue_failed");
-        err.code = error.code || "enqueue_failed";
-        err.body = error;
-        throw err;
-      }
+      const data=await window.houseApi(row);
       return { ok: true, via: "supabase", actionId: (data && data.id) || id, queued: (data && data.id) || id };
     },
 
@@ -291,7 +269,7 @@
       const actionId = opts.actionId || "";
       const prevTs = opts.prevTs != null ? opts.prevTs : null;
       const limit = opts.timeoutMs || 10000;
-      const viewer = opts.viewer || "";
+      const viewer = window.BLTHouseTwitch?.user?.login || "";
       const t0 = Date.now();
       let last =
         lastStateRow && lastStateRow.house_id === houseId
@@ -302,6 +280,10 @@
           if (actionId && String(last.lastActionId || "") === String(actionId)) return last.house;
           if (!actionId && (prevTs == null || last.ts !== prevTs)) return last.house;
         }
+        await new Promise(r=>setTimeout(r,220));
+        const latest=lastStateRow&&pickHouseFromRow(lastStateRow,viewer);
+        if(actionId&&latest?.lastActionId===actionId)return latest.house;
+        if(Date.now()-t0<1800)continue;
         const packed = await this.fetchState(houseId, viewer);
         if (packed) {
           last = packed;
@@ -310,7 +292,7 @@
         }
         await new Promise(function (r) { setTimeout(r, 450); });
       }
-      return last && last.house ? last.house : null;
+      return !actionId && last && last.house ? last.house : null;
     },
 
     async subscribeState(houseId, handlers) {
@@ -333,7 +315,7 @@
           {
             event: "*",
             schema: "public",
-            table: "blt_house_state",
+            table: "blt_house_public",
             filter: "house_id=eq." + stateHouseId,
           },
           function (payload) {

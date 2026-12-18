@@ -28,6 +28,9 @@
     const qs = new URLSearchParams(hash);
     const token = qs.get("access_token");
     if (!token) return null;
+    const state=sessionStorage.getItem('house.login.state');
+    sessionStorage.removeItem('house.login.state');
+    if(!state||qs.get("state")!==state){history.replaceState(null,"",location.pathname);return null}
     history.replaceState({}, "", location.pathname + location.search);
     return token;
   }
@@ -85,11 +88,13 @@
       }
       this.rememberReturn();
       const redir = redirectUri();
+      const state=crypto.randomUUID();
+      sessionStorage.setItem("house.login.state",state);
       const url =
         "https://id.twitch.tv/oauth2/authorize" +
         "?client_id=" + encodeURIComponent(id) +
         "&redirect_uri=" + encodeURIComponent(redir) +
-        "&response_type=token" +
+        "&state="+state+"&response_type=token" +
         "&scope=" +
         "&force_verify=false";
       location.href = url;
