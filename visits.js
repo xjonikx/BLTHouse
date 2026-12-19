@@ -16,8 +16,8 @@ window.houseVisits=(()=>{
      record.channel=db.channel('outfit:'+id).on('postgres_changes',{event:'*',schema:'public',table:'blt_house_public',filter:'house_id=eq.'+id},e=>apply(e.new?.house_id?e.new:{manifest:null}))
        .subscribe(status=>{if(status==='SUBSCRIBED')refresh()});
      function retry(){
-       if(sources.get(id)!==record||record.retries>=4||record.timer)return;
-       record.timer=setTimeout(()=>{record.timer=null;refresh()},1200*2**record.retries++);
+       if(sources.get(id)!==record||record.timer)return;
+       record.timer=setTimeout(()=>{record.timer=null;refresh()},Math.min(60000,1200*2**record.retries++));
      }
      async function refresh(){
        if(record.busy||sources.get(id)!==record||document.hidden)return;
@@ -63,7 +63,7 @@ window.houseVisits=(()=>{
  }
  function incoming(v){
    if(!v?.motion||v.house_id!==dest||roster.get(v.actor)?.stamp>v.stamp)return;
-   roster.set(v.actor,{...v,expires:Date.now()+75000});paint();
+   roster.set(v.actor,{...v,expires:Math.min(Date.now()+75000,Number(v.stamp)+75000)});paint();
  }
  async function refresh(){
    try{
@@ -72,14 +72,14 @@ window.houseVisits=(()=>{
    }catch{}
  }
  function send(){
-   if(!login||!row?.public_house||row.public_house.AllowForeignViewing===false||document.hidden)return;
+   if(!row?.run_id||!login||!navigator.onLine||!row?.public_house||row.public_house.AllowForeignViewing===false||document.hidden)return;
    if(busy){pending=true;return}
    pending=false;busy=true;
-   const who=login;
+   const who=login,run=row.run_id;
    window.houseApi({house_id:dest,op:'visit',room,motion}).then(v=>{
-     if(login!==who)return;
+     if(login!==who||run!==row?.run_id)return;
      if(self!==v.source){self=v.source;paint()}
-   }).catch(()=>{}).finally(()=>{setTimeout(()=>{busy=false;if(pending)send()},145)});
+   }).catch(()=>{}).finally(()=>{setTimeout(()=>{busy=false;if(pending)send()},350)});
  }
  window.reportMotion=v=>{
    if(!owner&&!self)return;
@@ -101,8 +101,8 @@ window.houseVisits=(()=>{
  return (data,key,mine,target)=>{
    if(!data)return;
    const nextLogin=window.BLTHouseTwitch?.user?.login?.toLowerCase();
-   const first=!dest,move=room!==key||login!==nextLogin||owner!==mine;
-   if(login!==nextLogin)self=null;
+   const first=!dest,move=row?.run_id!==data.run_id||room!==key||login!==nextLogin||owner!==mine;
+   if(login!==nextLogin||row?.run_id!==data.run_id){self=null;roster.clear()}
    row=data;frame=target;room=key;owner=mine;
    dest=row.house_id;login=window.BLTHouseTwitch?.user?.login?.toLowerCase();
    if(first){

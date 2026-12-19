@@ -668,7 +668,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
   if(localKey!==key||actual!==(props.HouseLevel||1)){
    localKey=key;actual=props.HouseLevel||1;level=+$('level').value||actual;
    $('level').firstElementChild.textContent='Дом '+['','I','II','III','IV','V'][actual];
-   try{saved=JSON.parse(localStorage.getItem(localKey))||{}}catch{saved={}}
+   // The parent already supplied the latest server layout or the pending draft.
    change(room);
   }
  }

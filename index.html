@@ -9,8 +9,8 @@
 <script src="live-config.js"></script>
 <script src="house-live.js?v=1"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="supabase-queue.js?v=6"></script>
-<script src="visits.js?v=6"></script>
+<script src="supabase-queue.js?v=7"></script>
+<script src="visits.js?v=7"></script>
 <script>
 window.sceneRoot=window.BLT_HOUSE_EXT.stateSupabaseUrl+'/storage/v1/object/public/blt-models/';
 let sceneRow=null,layoutTimer,unsaved=null;
@@ -19,26 +19,74 @@ window.syncScene=()=>{
  if(!frame?.applyPanel)return;
  if(typeof window.panelRoom==='undefined')return;
  const room=({family:'family',workshop:'shop',yard:'yard',shop_clothes:'yard',shop_goods:'yard'})[window.panelRoom]||'hall';
- const owner=!!sceneRow?.owner_house&&sceneRow.owner_player_id===window.BLTHouseTwitch?.user?.login?.toLowerCase();
+ const owner=!!sceneRow?.owner_house&&sceneRow.owner_house.ActiveOwner!==false&&sceneRow.owner_player_id===window.BLTHouseTwitch?.user?.login?.toLowerCase();
  window.houseVisits(sceneRow,room,owner,frame);
 };
 window.sceneData=row=>{
  if(!row||row.house_id!==parseRoute().houseId||Number(row.ts)<Number(sceneRow?.ts||0))return;
  const wasOwner=!!sceneRow?.owner_house;
- sceneRow=row;window.syncScene();
+ if(row.run_id===sceneRow?.run_id && Number(row.layout_rev||0)<Number(sceneRow?.layout_rev||0)){
+   row.layout=sceneRow.layout;row.layout_rev=sceneRow.layout_rev;
+ }
+ sceneRow=row;restoreLayout();window.syncScene();
  if(wasOwner!==!!row.owner_house)setFooter(row.owner_house?'Владелец · управление домом':'Просмотр дома');
 };
-let saving=Promise.resolve();
+let draftKey='',draftBase=0,writing=false,conflict=false,retries=0;
+function draftStore(){
+ try{
+  if(unsaved)localStorage.setItem(draftKey,JSON.stringify({base:draftBase,layout:unsaved}));
+  else localStorage.removeItem(draftKey);
+ }catch{setFooter('Черновик доступен до закрытия страницы')}
+}
+function restoreLayout(){
+ const k=sceneRow?.owner_house&&isOwnerNow()&&sceneRow.run_id?
+   ['blt5',sceneRow.owner_player_id,sceneRow.house_id,sceneRow.campaign_id||sceneRow.run_id].join('.'):'';
+ if(k===draftKey)return;
+ clearTimeout(layoutTimer);draftKey=k;unsaved=null;conflict=false;retries=0;
+ if(!k)return;
+ try{
+  const x=JSON.parse(localStorage.getItem(k));
+  if(x?.layout){draftBase=x.base;unsaved=x.layout;layoutTimer=setTimeout(flushLayout,350)}
+ }catch{}
+}
+async function flushLayout(){
+ if(writing||!draftKey||!unsaved||conflict||!navigator.onLine||!isOwnerNow())return;
+ const key=draftKey,data=unsaved,base=draftBase;
+ writing=true;
+ try{
+  const r=await window.houseApi({op:'layout',house_id:sceneRow.house_id,run_id:sceneRow.run_id,base,layout:data});
+  if(key!==draftKey)return;
+  if(!Number.isSafeInteger(r.rev))throw Error('Нет подтверждения');
+  if(r.rev>=Number(sceneRow.layout_rev||0)){sceneRow.layout=data;sceneRow.layout_rev=r.rev}
+  draftBase=r.rev;retries=0;
+  if(unsaved===data){unsaved=null;setFooter('Расстановка сохранена');window.syncScene()}
+  draftStore();
+ }catch(e){
+  if(key!==draftKey)return;
+  if(e.status===409){
+    conflict=true;
+    setFooter('Есть другая версия мебели. Черновик сохранён.');
+    const current=await window.houseApi({op:'view',house_id:sceneRow.house_id}).catch(()=>null);
+    if(key!==draftKey)return;
+    if(!current||current.run_id!==sceneRow.run_id){conflict=false;retries++;return;}
+    if(!confirm('Мебель изменена на другом устройстве. Заменить её этой расстановкой? Отмена загрузит серверную версию.')){
+      unsaved=null;sceneRow.layout=current.layout;sceneRow.layout_rev=current.layout_rev;window.syncScene();
+    }
+    draftBase=Number(current.layout_rev||0);conflict=false;draftStore();
+  }else{retries++;setFooter('Мебель сохранена в браузере. Повторю отправку автоматически.')}
+ }finally{
+  writing=false;
+  if(unsaved&&!conflict){clearTimeout(layoutTimer);layoutTimer=setTimeout(flushLayout,Math.min(30000,450*2**retries))}
+ }
+}
 window.saveLayout=layout=>{
- if(!isOwnerNow())return;
- unsaved=JSON.parse(JSON.stringify(layout));clearTimeout(layoutTimer);
- layoutTimer=setTimeout(()=>{
-  const data=unsaved;
-  saving=saving.then(()=>window.houseApi({op:'layout',house_id:sceneRow.house_id,layout:data})).then(()=>{
-   sceneRow.layout=data;if(unsaved===data){unsaved=null;setFooter('Расстановка сохранена в доме')}
-  }).catch(()=>toast('Расстановка сохранилась только в этом браузере'));
- },400);
+ if(!isOwnerNow()||!draftKey){toast('Для расстановки откройте дом новой кампании');return;}
+ if(!unsaved)draftBase=Number(sceneRow.layout_rev||0);
+ unsaved=JSON.parse(JSON.stringify(layout));draftStore();clearTimeout(layoutTimer);
+ layoutTimer=setTimeout(flushLayout,400);
 };
+addEventListener('online',flushLayout);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)flushLayout()});
 </script>
 <script src="twitch-auth.js?v=3d4"></script>
 <script src="extension-bridge.js?v=rt33"></script>
@@ -413,7 +461,7 @@ header{
 <nav class="tabs" id="tabs"></nav>
 <div class="body">
   <section class="viewer">
-    <iframe id="homeFrame" title="Интерактивный дом" src="./house3d/index.html?v=6" style="border:1px solid #554f43;border-radius:13px;width:100%;height:100%;display:block"></iframe><div class="room-view" style="display:none!important">
+    <iframe id="homeFrame" title="Интерактивный дом" src="./house3d/index.html?v=7" style="border:1px solid #554f43;border-radius:13px;width:100%;height:100%;display:block"></iframe><div class="room-view" style="display:none!important">
       <div class="room-head">
         <div class="badge" id="sceneBadge">—</div>
         <div class="badge" id="sceneStatus">—</div>
@@ -498,7 +546,7 @@ const WALK_CD_MS = 3000;
 let flavorCdUntil = 0;
 let walkCdUntil = 0;
 let flavorCdTimer = null;
-let lastGameTs = 0;
+let lastGameTs = 0,lastOnline=false;
 /** Game heartbeat ~30s; reject queue if state ts older than this. */
 const GAME_OFFLINE_MS = 40000;
 let gameStatusTimer = null;
@@ -586,7 +634,7 @@ function parseRoute(){
 
 function isOwnerNow(){
   if(HouseLive.enabled) return !!(HouseLive.online && house?.isOwnerViewer);
-  if(isQueueMode())return !!sceneRow?.owner_house&&sceneRow.owner_player_id===window.BLTHouseTwitch?.user?.login?.toLowerCase();
+  if(isQueueMode())return !!sceneRow?.owner_house&&sceneRow.owner_house.ActiveOwner!==false&&sceneRow.owner_player_id===window.BLTHouseTwitch?.user?.login?.toLowerCase();
   const t = window.BLTHouseTwitch;
   return !!(t && t.isOwner && house && t.isOwner(house));
 }
@@ -621,6 +669,7 @@ function noteGameTs(ts){
 }
 function isGameOnline(){
   if(HouseLive.enabled) return HouseLive.online;
+  if(window.houseOnline)return window.houseOnline();
   if (!lastGameTs) return false;
   return isTsFresh(lastGameTs);
 }
@@ -629,16 +678,7 @@ function actionNeedsGame(action){
 }
 async function verifyGameOnlineFresh(){
   if(HouseLive.enabled) return HouseLive.online;
-  const {houseId, viewer} = parseRoute();
-  if (!houseId || typeof window.BLTHouseExtFetchState !== 'function') return isGameOnline();
-  try {
-    const packed = await window.BLTHouseExtFetchState(houseId, viewer);
-    if (!packed || !packed.ts) return false;
-    noteGameTs(packed.ts);
-    return isTsFresh(packed.ts);
-  } catch (e) {
-    return false;
-  }
+  return isGameOnline();
 }
 function canRunGameActions(){
   if (!isPanelOwner()) return false;
@@ -708,7 +748,7 @@ function queueStub(houseId, viewer){
     {Id:'unlock_guest', Label:'Гостевая комната', Room:'family', Available:true},
     {Id:'start_cabinet', Label:'Проект: Кабинет', Room:'workshop', Available:true},
     {Id:'inventory', Label:'Склад + инвентарь BLT', Room:'storage', Available:true},
-    {Id:'sell_all', Label:'Продать весь склад BLT', Room:'storage', Available:true},
+    {Id:'sell_all', Label:'Продать обычные вещи BLT', Room:'storage', Available:true},
     {Id:'forge_craft', Label:'Ковать', Room:'workshop', Available:true},
     {Id:'forge_unique', Label:'Ковать уникальный', Room:'workshop', Available:true},
     {Id:'refresh_shop', Label:'Обновить магазин', Room:'shop', Available:true},
@@ -846,7 +886,7 @@ function mergeShopFromIncoming(next){
   if (!next) return;
   const incoming = next.shopItems || [];
   const append = !!(next.shopAppend);
-  const prev = (house && house.shopItems) ? house.shopItems : [];
+  const prev = (house && house.shopItems && next.isOwnerViewer) ? house.shopItems : [];
   if (incoming.length) {
     if (append && prev.length) {
       const seen = new Set(prev.map(it => String(it.ItemStringId||it.itemStringId||'').toLowerCase()));
@@ -881,7 +921,13 @@ function applyPanelHouse(raw){
   return next;
 }
 
-async function postAction(action, extra={}){
+let waitingForGame=false;
+async function postAction(action,extra={}){
+  if(waitingForGame){toast('Дождитесь ответа игры');return {ok:false}}
+  waitingForGame=true;
+  try{return await runAction(action,extra)}finally{waitingForGame=false}
+}
+async function runAction(action, extra={}){
   if(HouseLive.enabled) return HouseLive.action(action,extra);
   if (typeof window.BLTHouseExtPublishAction === 'function' && isQueueMode()) {
     try {
@@ -898,25 +944,13 @@ async function postAction(action, extra={}){
         refreshGameStatusUi();
         return {ok:false, msg:'game_offline'};
       }
-      const prevTs = lastGameTs || null;
-      const pub = await window.BLTHouseExtPublishAction(action, extra);
-      const actionId = (pub && (pub.actionId || (pub.data && pub.data.queued))) || (extra && (extra.id || extra.actionId)) || '';
-      toast('В очередь игры');
-      setFooter('Игра ← ' + action);
-      setSync(true, 'В очереди');
-      if (typeof window.BLTHouseExtWaitState === 'function') {
-        window.BLTHouseExtWaitState(houseId, { prevTs, actionId, timeoutMs: 8000, viewer: parseRoute().viewer }).then(remote => {
-          if (!remote) { refreshGameStatusUi(); toast('Игра не ответила — проверь, что мод запущен'); return; }
-          applyHouseIfNewer(remote, null);
-          try { sessionStorage.setItem('blt_house_last_' + houseId, slimHouseJson(remote)); } catch(e) {}
-          scheduleRenderAll();
-          const msg = remote.statusText || remote.StatusText || '';
-          if (msg && msg !== 'функционирует нормально') toast(msg);
-          refreshGameStatusUi();
-          setFooter(msg || 'Состояние из игры');
-        }).catch(()=> refreshGameStatusUi());
-      }
-      return {ok:true, msg:'queue', via: pub.via, house:null, actionId};
+      const run=sceneRow.run_id;
+      const pub=await window.BLTHouseExtPublishAction(action,extra);
+      setFooter('Жду ответа игры…');
+      const r=await window.BLTHouseSupabaseQueue.receipt(houseId,pub.actionId,run);
+      const msg=r.message||(r.status==='done'?'Готово':'Команда не выполнена');
+      toast(msg);setFooter(msg);refreshGameStatusUi();
+      return {ok:r.status==='done',msg,actionId:pub.actionId};
     } catch (e) {
       const msg = humanQueueError(e);
       toast(msg);
@@ -1033,6 +1067,7 @@ function normalize(h){
     forgeItemTypes: g('ForgeItemTypes','forgeItemTypes')||[],
     craftingSkill: g('CraftingSkill','craftingSkill')||0,
     craftingMaxTier: g('CraftingMaxTier','craftingMaxTier')||0,
+    craftingTierCosts:g('CraftingTierCosts','craftingTierCosts')||[],
     craftingDefaultCost: g('CraftingDefaultCost','craftingDefaultCost')||0,
     craftingUniqueSkillRequired: g('CraftingUniqueSkillRequired','craftingUniqueSkillRequired')||0,
     craftingOtherCultureSkillRequired: g('CraftingOtherCultureSkillRequired','craftingOtherCultureSkillRequired')||0,
@@ -2423,7 +2458,7 @@ function renderSide(){
     }).join('');
     const skill=Number(house.craftingSkill)||0;
     const maxTier=Number(house.craftingMaxTier)||0;
-    const cost=Number(house.craftingDefaultCost)||0;
+    const rates=forgeRates(),cost=Math.max(0,...rates);
     const uniqNeed=Number(house.craftingUniqueSkillRequired)||0;
     const cultureNeed=Number(house.craftingOtherCultureSkillRequired)||0;
     const craftOn=house.craftingEnabled!==false;
@@ -2435,10 +2470,10 @@ function renderSide(){
       <div class="grid">
         <div class="stat"><span>КУЗНЕЧНОЕ ДЕЛО</span><b>${skill}</b></div>
         <div class="stat"><span>МАКС. ТИР</span><b>${maxTier||'—'}</b></div>
-        <div class="stat"><span>СТОИМОСТЬ</span><b>${cost?Number(cost).toLocaleString('ru-RU'):'—'}</b></div>
+        <div class="stat"><span>МАКС. ЦЕНА</span><b>${cost?Number(cost).toLocaleString('ru-RU'):'—'}</b></div>
         <div class="stat"><span>УРОВЕНЬ КУЗНИЦЫ</span><b>${roman(house.workshopLevel||0)}</b></div>
       </div>
-      <div class="notice" style="margin-top:8px">Показаны доступные типы снаряжения. Уникальный ≥ ${uniqNeed||'?'} · другая культура ≥ ${cultureNeed||'?'}.</div>
+      <div class="notice" style="margin-top:8px">Цены по тирам · ${rates.map((n,i)=>roman(i+1)+" — "+n.toLocaleString("ru-RU")).join(" · ")}. Уникальный ≥ ${uniqNeed||'?'} · другая культура ≥ ${cultureNeed||'?'}.</div>
       <div style="margin-top:12px" class="kicker">Тип предмета ${selectedForgeType?'· выбрано: '+esc(selectedForgeType):'· не выбран'}</div>
       <div class="forge-types">${typeBtns||'<div class="notice">Нет типов от игры — дождитесь /state (ForgeItemTypes) или перезапустите мод.</div>'}</div>
       <div style="margin-top:12px" class="btns">
@@ -2510,32 +2545,32 @@ function yardList(){
 }
 function storageList(){
   const owner = canRunGameActions();
-  return (house.storageItems||[]).slice(0,40).map(it=>{
+  return (house.storageItems||[]).map(it=>{
     const name=it.FinalName||it.finalName||it.Name||it.name||it.ItemStringId||it.itemStringId;
     const idx=it.Index||it.index||'';
     const id=String(idx||it.EntryId||it.entryId||it.ItemStringId||it.itemStringId||'');
     const type=it.ItemType||it.itemType||it.Category||it.category||'';
     const tier=it.Tier??it.tier;
     const price=it.EstimatedSellPrice||it.estimatedSellPrice||'';
-    const target = String(idx || id);
+    const target = String(it.EntryId||it.entryId||'');
     const inspect=`<button type="button" class="btn-inspect" data-ui="inspect" data-src="storage" data-idx="${escAttr(String(idx||target))}">Осмотреть</button>`;
     const btns=`<span class="row-acts">${inspect}${owner&&target?`
       <button type="button" class="btn-sell" data-ui="act" data-action="sell_item" data-target="${escAttr(target)}">Продать${price?' · '+price:''}</button>
-      <button type="button" class="btn-sell" data-ui="act" data-action="take_item" data-target="${escAttr(target)}">В инвентарь</button>`:''}
+      <button type="button" class="btn-sell" data-ui="act" data-action="take_item" ${it.ItemModifierId?"":"disabled"} data-target="${escAttr(target)}">В инвентарь</button>`:''}
     </span>`;
     return `<div class="list-item">${itemIconImg(it)}<div class="txt"><b>${esc(name)}</b><small>${esc(type||'item')}${tier!=null?' · t'+tier:''}${it.IsUnique||it.isUnique?' · unique':''}</small></div>${btns}</div>`;
   }).join('')||'<div class="list-item">Пусто — куйте в мастерской или положите из инвентаря BLT</div>';
 }
 function storageGoodsList(){
   const owner = canRunGameActions();
-  return (house.storageGoods||[]).slice(0,40).map(it=>{
+  return (house.storageGoods||[]).map(it=>{
     const name=it.FinalName||it.finalName||it.Name||it.name||it.ItemStringId||it.itemStringId;
     const idx=it.Index||it.index||'';
     const count=it.Count||it.count||1;
     const price=it.EstimatedSellPrice||it.estimatedSellPrice||'';
     const inspect=`<button type="button" class="btn-inspect" data-ui="inspect" data-src="goods" data-idx="${escAttr(String(idx))}">Осмотреть</button>`;
     const btns=`<span class="row-acts">${inspect}${owner&&idx?`
-      <button type="button" class="btn-sell" data-ui="act" data-action="sell_goods_item" data-target="${escAttr(String(idx))}">Продать${price?' · ~'+price:''}</button>`:''}
+      <button type="button" class="btn-sell" data-ui="act" data-action="sell_goods_item" data-target="${escAttr(it.EntryId||it.entryId)}">Продать${price?' · ~'+price:''}</button>`:''}
     </span>`;
     return `<div class="list-item">${itemIconImg(it)}<div class="txt"><b>${esc(name)}</b><small>Товар · ×${count}${price?' · ~'+price+'/шт':''}</small></div>${btns}</div>`;
   }).join('')||'<div class="list-item">Пусто — купите во вкладке Магазин</div>';
@@ -2567,7 +2602,7 @@ function shopList(kind){
     const iconSrc = itemIconSrc(it);
     const inspect=`<button type="button" class="btn-inspect" data-ui="inspect" data-src="shop" data-idx="${escAttr(String(globalIdx))}">Осмотреть</button>`;
     const btns=`<span class="row-acts">${inspect}${owner&&id?`
-      <button type="button" class="btn-sell" data-ui="act" data-action="buy_shop_item" data-target="${escAttr(String(id))}" data-value="1">Купить · ${price}</button>`:''}
+      <button type="button" class="btn-sell" data-ui="act" data-action="buy_shop_item" data-target="${escAttr(String(id))}" data-value="1@${price}">Купить · ${price}</button>`:''}
     </span>`;
     return `<div class="list-item">${iconSrc?`<img class="ico" src="${esc(iconSrc)}" alt="">`:''}<div class="txt"><b>${esc(name)}</b><small>${esc(sk)} · ${esc(id)} · на рынке ${avail} · цена ${price}</small></div>${btns}</div>`;
   }).join('');
@@ -2581,16 +2616,16 @@ function shopList(kind){
 }
 function heroInventoryList(){
   const owner = canRunGameActions();
-  return (house.heroInventory||[]).slice(0,40).map(it=>{
-    const name=it.Name||it.name||'';
+  return (house.heroInventory||[]).map(it=>{
+    const name=(it.Name||it.name||'')+(it.IsUnique?' · уникальный':'')+(it.CrafterName?' · '+it.CrafterName:'');
     const idx=it.Index||it.index;
     const type=it.ItemType||it.itemType||'';
     const tier=it.Tier??it.tier;
     const price=it.EstimatedSellPrice||it.estimatedSellPrice||'';
     const inspect=`<button type="button" class="btn-inspect" data-ui="inspect" data-src="hero" data-idx="${escAttr(String(idx))}">Осмотреть</button>`;
     const btns=`<span class="row-acts">${inspect}${owner&&idx?`
-      <button type="button" class="btn-sell" data-ui="act" data-action="store_item" data-target="${escAttr(String(idx))}">На склад</button>
-      <button type="button" class="btn-sell" data-ui="act" data-action="sell_hero_item" data-target="${escAttr(String(idx))}">Продать${price?' · '+price:''}</button>`:''}
+      <button type="button" class="btn-sell" data-ui="act" data-action="store_item" data-target="${escAttr("m:"+(it.ItemModifierId||it.itemModifierId))}">На склад</button>
+      <button type="button" class="btn-sell" data-ui="act" data-action="sell_hero_item" data-target="${escAttr("m:"+(it.ItemModifierId||it.itemModifierId))}">Продать${price?' · '+price:''}</button>`:''}
     </span>`;
     return `<div class="list-item">${itemIconImg(it)}<div class="txt"><b>${esc(name)}</b><small>#${idx} · ${esc(type)}${tier!=null?' · t'+tier:''}</small></div>${btns}</div>`;
   }).join('')||'<div class="list-item">Инвентарь BLT пуст (владелец видит CustomItems)</div>';
@@ -2666,6 +2701,7 @@ function bindRightContentUi(){
       const extra = {};
       if (target) extra.target = target;
       if (value) extra.value = value;
+      if(action.startsWith('sell_')&&!confirm(action==='sell_goods_item'?'Продать всю стопку товара?':'Продать этот предмет?'))return;
       postAction(action, extra);
       return;
     }
@@ -2779,11 +2815,16 @@ function toggleForgeUnique(){
   toast(forgeUniqueMode ? 'Режим уникального крафта' : 'Обычный крафт');
 }
 
+function forgeRates(){
+ const a=house.craftingTierCosts||[];
+ return a.length?a.slice(0,/знам|banner|штандарт/i.test(selectedForgeType||'')?1:Math.max(1,house.craftingMaxTier||6)):[Number(house.craftingDefaultCost||0)];
+}
 async function craftSelectedForgeType(){
   if(!selectedForgeType){ toast('Сначала выбери тип в списке'); return; }
   if(!isPanelOwner()){ toast('Войди через Twitch как владелец'); return; }
   if(isQueueMode() && !isGameOnline()){ toast('Игра оффлайн — команды в очередь не ставятся'); refreshGameStatusUi(); return; }
   if(house.craftingEnabled===false){ toast('Ковка отключена в настройках кузницы'); return; }
+  if(!confirm("Ковать "+selectedForgeType+"? Цена зависит от тира, до "+Math.max(...forgeRates()).toLocaleString('ru-RU')+" золота."))return;
   const action = forgeUniqueMode ? 'forge_unique' : 'forge_craft';
   await postAction(action, { target: selectedForgeType, value: selectedForgeType });
 }
@@ -3008,7 +3049,7 @@ async function startAtmosphere(){
 
   if(!route.houseId||!useSupabaseQueue())refresh(true).catch(() => {});
 
-  if (!gameStatusTimer) gameStatusTimer = setInterval(() => refreshGameStatusUi(), 5000);
+  if (!gameStatusTimer) gameStatusTimer = setInterval(() => {refreshGameStatusUi();if(isGameOnline()!==lastOnline){lastOnline=isGameOnline();if(house)scheduleRenderAll()}}, 5000);
 
   if (!isQueueMode()) {
     pollTimer = setInterval(() => refresh(false), 2000);
@@ -3041,7 +3082,7 @@ async function startAtmosphere(){
       12000,
       false
     ).then(ok=>{if(!ok||!sceneRow)refresh(true).catch(()=>{})}).catch(()=>refresh(true).catch(()=>{}));
-    pollTimer = setInterval(() => refresh(false), 60000);
+    pollTimer = setInterval(() => {if(!document.hidden&&navigator.onLine)refresh(false)}, 120000);
   } else {
     pollTimer = setInterval(() => refresh(false), 3000);
   }

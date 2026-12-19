@@ -38,7 +38,7 @@ function trim(keep){
 }
 let current='',zoom=1,dist=4.2,drag,closeUp=false,revision=0,latest,mixer;
 
-const home=window.roomMode?await (await import('./home.js?v=6')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
+const home=window.roomMode?await (await import('./home.js?v=7')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
 function size(){
  if(home){home.size();return}
  camera.aspect=stage.clientWidth/stage.clientHeight;
@@ -278,7 +278,7 @@ function retry(){
 }
 addEventListener('online',retry);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)retry()});
-el('retry3d').onclick=()=>{if(failedMode&&latest)render(latest,failedMode,'retry');else location.reload()};
+el('retry3d').onclick=()=>{if(failedMode&&latest)render(latest,failedMode,'retry');else parent.location.reload()};
 r.domElement.addEventListener('webglcontextlost',e=>{
  e.preventDefault();el('error').textContent='Восстанавливаем 3D…';el('retry3d').hidden=false;
 });
@@ -313,7 +313,13 @@ function frame(){
  if(current)r.render(scene,home?.camera||camera);if(!current||(!home&&query.has('check')))setTimeout(frame,200);else if(lite)setTimeout(()=>requestAnimationFrame(frame),21);else requestAnimationFrame(frame);
 }
 let panel,stamp;
+let missingTimer;
 window.applyPanel=(state)=>{
+ clearTimeout(missingTimer);
+ if(!state.manifest && !state.hide)missingTimer=setTimeout(()=>{
+   el('retry3d').hidden=false;
+   el('error').textContent='Модель ещё не поступила из игры. Можно обновить просмотр.';
+ },15000);
  const changed=state.control!==panel?.control||state.owner!==panel?.owner;
  panel=state;
  home.panel(state);

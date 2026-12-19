@@ -41,7 +41,7 @@
   addEventListener('online',resume);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume()});
   function retryMissing(){
-    if(attempts<4)recover([1000,2500,6000,14000][attempts++]);
+    recover([1200,3200,7500,15000,30000][attempts++]||60000);
   }
 
   function getClient() {
@@ -90,7 +90,7 @@
       channel.subscribe(function (status) {
         if (status === "SUBSCRIBED") {
           clearTimeout(timer);
-          if(channel===stateChannel)recover(100);
+          if(channel===stateChannel){checkPulse();recover(250)}
           finish(true);
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           clearTimeout(timer);
@@ -100,99 +100,27 @@
     });
   }
 
-  function stripJsonArrayField(text, field) {
-    const key = '"' + field + '"';
-    let out = String(text || "");
-    let idx = 0;
-    let guard = 0;
-    while (idx < out.length && guard++ < 500) {
-      const k = out.indexOf(key, idx);
-      if (k < 0) break;
-      const colon = out.indexOf(":", k + key.length);
-      if (colon < 0) break;
-      let i = colon + 1;
-      while (i < out.length && /\s/.test(out[i])) i++;
-      if (out[i] !== "[") {
-        idx = i + 1;
-        continue;
-      }
-      let depth = 0;
-      let j = i;
-      for (; j < out.length; j++) {
-        const c = out[j];
-        if (c === "[") depth++;
-        else if (c === "]") {
-          depth--;
-          if (depth === 0) {
-            j++;
-            break;
-          }
-        } else if (c === '"') {
-          j++;
-          while (j < out.length) {
-            if (out[j] === "\\") {
-              j += 2;
-              continue;
-            }
-            if (out[j] === '"') break;
-            j++;
-          }
-        }
-      }
-      out = out.slice(0, i) + "[]" + out.slice(j);
-      idx = i + 2;
-    }
-    return out;
+  let live=null,lastCheck=0;
+  function pulse(data){
+    if(!data||data.channel!==channelKey()||Number(data.beat)<Number(live?.beat||0))return;
+    const was=window.houseOnline?.();
+    live=data;
+    if(was!==window.houseOnline?.()){refreshGameStatusUi();if(window.sceneReady?.())scheduleRenderAll()}
   }
-
-  function stripHeavyStateJson(text) {
-    let out = String(text || "");
-    if (out.length > 100000) {
-      out = stripJsonArrayField(out, "ShopItems");
-      out = stripJsonArrayField(out, "shopItems");
-    }
-    if (out.length > 280000) {
-      out = stripJsonArrayField(out, "StorageItems");
-      out = stripJsonArrayField(out, "storageItems");
-      out = stripJsonArrayField(out, "HeroInventory");
-      out = stripJsonArrayField(out, "heroInventory");
-    }
-    return out;
+  window.houseOnline=()=>!!live&&!!sceneRow?.run_id&&sceneRow.run_id===live.run_id&&
+    sceneRow.owner_house?.ActiveOwner!==false&&Math.abs(Date.now()-Number(live.beat))<45000;
+  window.sceneReady=()=>!!sceneRow;
+  async function checkPulse(){
+    if(!stateHouseId||document.hidden||Date.now()-lastCheck<5000)return;
+    lastCheck=Date.now();
+    try{const r=await getClient().from('blt5_live').select('*').eq('channel',channelKey()).maybeSingle();pulse(r.data)}catch{}
   }
-
-  const ARRAY_CAPS = {
-    ShopItems: 180,
-    shopItems: 180,
-    StorageItems: 90,
-    storageItems: 90,
-    StorageGoods: 90,
-    storageGoods: 90,
-    HeroInventory: 90,
-    heroInventory: 90,
-    History: 35,
-    history: 35,
-  };
-
-  function neuterHouseInPlace(h) {
-    if (!h || typeof h !== "object") return h;
-    Object.keys(ARRAY_CAPS).forEach(function (key) {
-      if (Array.isArray(h[key]) && h[key].length > ARRAY_CAPS[key]) {
-        h[key] = h[key].slice(0, ARRAY_CAPS[key]);
-      }
-    });
-    return h;
-  }
-
-  function neuterRow(row) {
-    if (!row) return row;
-    if (row.owner_house) neuterHouseInPlace(row.owner_house);
-    if (row.public_house) neuterHouseInPlace(row.public_house);
-    return row;
-  }
-
+  setInterval(()=>{if(!live||Date.now()-live.beat>32000)checkPulse()},30000);
+  addEventListener('online',checkPulse);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkPulse()});
   function pickHouseFromRow(row, viewer) {
     if (!row) return null;
-    neuterRow(row);
+
     const owner = String(row.owner_player_id || "").toLowerCase();
     const who = String(viewer || "").toLowerCase();
     const isOwner = !!(who && owner && who === owner);
@@ -200,7 +128,7 @@
       ? (row.owner_house || row.public_house)
       : (row.public_house || row.owner_house);
     if (!house) return null;
-    neuterHouseInPlace(house);
+
     return {
       house: house,
       ts: Number(row.ts || 0) || 0,
@@ -214,6 +142,7 @@
     if(!token)throw Error("Войди через Twitch");
     const r=await fetchWithTimeout(stateUrl()+"/functions/v1/house",{method:"POST",
      headers:{"Content-Type":"application/json","apikey":stateKey(),"x-twitch":token},body:JSON.stringify(body)});
+    if(r.status===409){const e=Error((await r.json()).error||'Обновите дом');e.status=409;throw e}
     if(!r.ok)throw Error(({401:'Войдите в Twitch заново',403:'Действие доступно владельцу',409:'Обновите связь с игрой'})[r.status]||'Ошибка связи с домом · '+r.status);
     return r.json();
   };
@@ -222,15 +151,20 @@
     const order=++generation;
     const viewer=window.BLTHouseTwitch?.user?.login||"";
     if(viewer&&viewer.toLowerCase()===row.owner_player_id&&window.BLTHouseTwitch?.token){
-      try{row=await window.houseApi({op:"view",house_id:row.house_id})}
-      catch(e){if(!window.ownerWarning){window.ownerWarning=true;toast('Доступен только просмотр. '+e.message)}}
+      try{
+        if(row.public_house&&lastStateRow?.owner_house&&row.house_id===lastStateRow.house_id&&row.ts===lastStateRow.ts&&row.run_id===lastStateRow.run_id)
+          row={...row,owner_house:lastStateRow.owner_house};
+        else row=await window.houseApi({op:"view",house_id:row.house_id});
+      }
+      catch(e){retryMissing();if(lastStateRow?.owner_house&&lastStateRow.owner_player_id===viewer.toLowerCase())return null;
+        if(!window.ownerWarning){window.ownerWarning=true;toast('Доступен только просмотр. '+e.message)}}
     }
     if(!row||row.house_id!==parseRoute().houseId)return null;
     if(viewer!==(window.BLTHouseTwitch?.user?.login||""))return null;
     if(lastStateRow?.house_id===row.house_id){
       const older=Number(row.ts)<Number(lastStateRow.ts);
       const same=Number(row.ts)===Number(lastStateRow.ts);
-      if(older||(same&&order<generation&&Number(row.manifest?.msg?.time||0)<=Number(lastStateRow.manifest?.msg?.time||0)))
+      if(older||(same&&Number(row.layout_rev||0)<Number(lastStateRow.layout_rev||0))||(same&&order<generation&&Number(row.manifest?.msg?.time||0)<=Number(lastStateRow.manifest?.msg?.time||0)))
         return pickHouseFromRow(lastStateRow,viewer);
     }
     if(!row.manifest&&(row.public_house||row.owner_house))retryMissing();
@@ -279,10 +213,16 @@
         action: String(messageObj.action || ""),
         target: String(messageObj.target || ""),
         value: String(messageObj.value || ""),
-        status: "pending",
-        payload: messageObj,
+        run_id: sceneRow.run_id, ts:Number(sceneRow.ts),
       };
-      const data=await window.houseApi(row);
+      let data;
+      try{data=await window.houseApi(row)}
+      catch(e){
+        if(e.status===409){recover(10);throw e}
+        if(!/abort|network|fetch|связи/i.test(String(e)))throw e;
+        // A missing HTTP reply is ambiguous. Query the original id, never send a new command.
+        data={id};
+      }
       return { ok: true, via: "supabase", actionId: (data && data.id) || id, queued: (data && data.id) || id };
     },
 
@@ -295,35 +235,32 @@
       }
     },
 
-    async waitState(houseId, opts) {
-      opts = opts || {};
-      const actionId = opts.actionId || "";
-      const prevTs = opts.prevTs != null ? opts.prevTs : null;
-      const limit = opts.timeoutMs || 10000;
-      const viewer = window.BLTHouseTwitch?.user?.login || "";
-      const t0 = Date.now();
-      let last =
-        lastStateRow && lastStateRow.house_id === houseId
-          ? pickHouseFromRow(lastStateRow, viewer)
-          : null;
-      while (Date.now() - t0 < limit) {
-        if (last && last.house) {
-          if (actionId && String(last.lastActionId || "") === String(actionId)) return last.house;
-          if (!actionId && (prevTs == null || last.ts !== prevTs)) return last.house;
+    async receipt(house_id,id,run_id) {
+      const start=Date.now();
+      let next=start+2000;
+      while(Date.now()-start<32500){
+        const row=lastStateRow;
+        if(row?.house_id!==house_id||row.run_id!==run_id)break;
+        const rec=row.owner_house?.Receipt;
+        if(rec?.id===id)return rec;
+        if(Date.now()>next){
+          try{
+            const r=await window.houseApi({op:'result',id,house_id,run_id});
+            if(['done','rejected','unknown'].includes(r.status)){recover(20);return r}
+          }catch{}
+          next=Date.now()+Math.min(8000,2000+(Date.now()-start)/2);
         }
-        await new Promise(r=>setTimeout(r,220));
-        const latest=lastStateRow&&pickHouseFromRow(lastStateRow,viewer);
-        if(actionId&&latest?.lastActionId===actionId)return latest.house;
-        if(Date.now()-t0<1800)continue;
-        const packed = await this.fetchState(houseId, viewer);
-        if (packed) {
-          last = packed;
-          if (actionId && String(packed.lastActionId || "") === String(actionId)) return packed.house;
-          if (!actionId && (prevTs == null || packed.ts !== prevTs)) return packed.house;
-        }
-        await new Promise(function (r) { setTimeout(r, 450); });
+        await new Promise(resolve=>setTimeout(resolve,200));
       }
-      return !actionId && last && last.house ? last.house : null;
+      recover(20);
+      return {status:'unknown',message:'Нет подтверждения игры. Проверьте имущество перед повтором.'};
+    },
+    async waitState(houseId,opts){
+      if(opts?.actionId){
+        const r=await this.receipt(houseId,opts.actionId,sceneRow?.run_id);
+        if(r.status!=='done')return null;
+      }
+      return (await this.fetchState(houseId))?.house;
     },
 
     async subscribeState(houseId, handlers) {
@@ -339,8 +276,10 @@
         if (packed && handlers && handlers.onState) handlers.onState(packed);
       } catch (e) {}
 
+      checkPulse();
       stateChannel = sb
         .channel("blt-house-state:" + stateHouseId)
+        .on("postgres_changes",{event:"*",schema:"public",table:"blt5_live",filter:"channel=eq."+channelKey()},e=>pulse(e.new))
         .on(
           "postgres_changes",
           {
