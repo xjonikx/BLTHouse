@@ -6,18 +6,26 @@ window.houseVisits=(()=>{
  function source(id){
    if(id===dest)return row;
    if(!sources.has(id)){
-     const record={};sources.set(id,record);
+     const record={refresh,retries:0};sources.set(id,record);
      const apply=d=>{
        if(!d||sources.get(id)!==record||Number(record.ts)>Number(d.ts))return;
        Object.assign(record,d);paint();
+       if(!record.manifest)retry();
+       else {record.retries=0;clearTimeout(record.timer);record.timer=null}
      };
      record.channel=db.channel('outfit:'+id).on('postgres_changes',{event:'*',schema:'public',table:'blt_house_public',filter:'house_id=eq.'+id},e=>apply(e.new?.house_id?e.new:{manifest:null}))
        .subscribe(status=>{if(status==='SUBSCRIBED')refresh()});
+     function retry(){
+       if(sources.get(id)!==record||record.retries>=4||record.timer)return;
+       record.timer=setTimeout(()=>{record.timer=null;refresh()},1200*2**record.retries++);
+     }
      async function refresh(){
+       if(record.busy||sources.get(id)!==record||document.hidden)return;
+       record.busy=true;
        try{
          const {data,error}=await db.from('blt_house_public').select('manifest,owner_player_id,ts').eq('house_id',id).maybeSingle();
-         if(!error)apply(data||{manifest:null});
-       }catch{}
+         if(error)retry();else apply(data||{manifest:null});
+       }catch{retry()}finally{record.busy=false}
      }
      refresh();
    }
@@ -45,9 +53,9 @@ window.houseVisits=(()=>{
      const src=source(v.source_id);
      if(src?.manifest&&src.owner_player_id===v.actor)peers.push({id:v.actor,manifest:src.manifest,motion:v.motion});
    }
-   for(const [id,s] of sources)if(!keep.has(id)){s.channel.unsubscribe();sources.delete(id)}
+   for(const [id,s] of sources)if(!keep.has(id)){clearTimeout(s.timer);s.channel.unsubscribe();sources.delete(id)}
    const home=row.owner_house||row.public_house;
-   const pets=home?.Pets||[];
+   const pets=home?.Pets??row.public_house?.Pets??[];
    frame.applyPanel({room,owner,control,peers,pets,layout:unsaved||row.layout||{},
      hide:!control&&peers.some(p=>p.id===row.owner_player_id),
      manifest:manifest&&{...manifest,msg:{...manifest.msg,home:{HouseId:dest,HouseLevel:home?.HouseLevel||1}}},
@@ -67,7 +75,9 @@ window.houseVisits=(()=>{
    if(!login||!row?.public_house||row.public_house.AllowForeignViewing===false||document.hidden)return;
    if(busy){pending=true;return}
    pending=false;busy=true;
+   const who=login;
    window.houseApi({house_id:dest,op:'visit',room,motion}).then(v=>{
+     if(login!==who)return;
      if(self!==v.source){self=v.source;paint()}
    }).catch(()=>{}).finally(()=>{setTimeout(()=>{busy=false;if(pending)send()},145)});
  }
@@ -76,15 +86,23 @@ window.houseVisits=(()=>{
    if(Object.keys(v).every(k=>motion[k]===v[k]))return;
    motion={...motion,...v,seq:++seq};send();
  };
- document.addEventListener('visibilitychange',()=>{if(dest&&!document.hidden){send();refresh()}});
+ function resume(){
+   if(!dest||document.hidden||!navigator.onLine)return;
+   send();refresh();
+   for(const s of sources.values()){s.retries=0;s.refresh()}
+ }
+ document.addEventListener('visibilitychange',resume);
+ addEventListener('online',resume);
  setInterval(()=>{
-   if(!dest)return;
+   if(!dest||document.hidden)return;
    for(const [k,v] of roster)if(v.expires<Date.now())roster.delete(k);
    paint();send();
  },27000);
  return (data,key,mine,target)=>{
    if(!data)return;
-   const first=!dest,move=room!==key;
+   const nextLogin=window.BLTHouseTwitch?.user?.login?.toLowerCase();
+   const first=!dest,move=room!==key||login!==nextLogin||owner!==mine;
+   if(login!==nextLogin)self=null;
    row=data;frame=target;room=key;owner=mine;
    dest=row.house_id;login=window.BLTHouseTwitch?.user?.login?.toLowerCase();
    if(first){

@@ -2,18 +2,46 @@
 <header><div class="person"><strong id="name">Дом</strong><small id="status">Подключение</small></div>
 <nav id="rooms"><button data-room="hall">Большой зал</button><button data-room="family">Семья</button><button data-room="shop">Мастерская</button><button data-room="yard">Двор</button></nav>
 <button id="camera" title="Вернуть исходный ракурс">Ракурс ↺</button><button id="inspect">Герой</button></header>
-<main id="stage"><div id="loading">Ожидаем 3D-модель из игры…</div><div id="error"></div></main>
+<main id="stage"><div id="loading">Ожидаем 3D-модель из игры…</div><div id="error"></div><button id="retry3d" hidden style="position:absolute;top:58%;left:50%;transform:translateX(-50%);z-index:3" onclick="location.reload()">Повторить загрузку</button></main>
 <footer><div><div id="tools"><select id="pose" aria-label="Действия героя"><option value="">Действия</option><option value="greet">Поздороваться</option><option value="cheer">Ликовать</option><option value="toast">Поднять кубок</option><option value="idle">Встать / остановиться</option></select><button id="edit">Переставить</button><button id="turn" hidden>Повернуть</button><button id="reset" hidden>Сбросить</button><button id="civilian">Дома</button><button id="battle">В бою</button></div><div id="hint" aria-live="polite"></div></div>
 <label>Вид дома <select id="level"><option value="0">Текущий</option><option value="1">I</option><option value="2">II</option><option value="3">III</option><option value="4">IV</option><option value="5">V</option></select></label></footer>
 <div hidden><i id="badge"></i><i id="info"></i><i id="caption"></i><i id="head"></i><i id="full"></i><canvas id="ref"></canvas></div>
 <script type="importmap">{"imports":{"core":"./core.js","three":"./three.js","loader":"./loader.js","utils":"./utils.js"}}</script>
 <script>
 window.roomMode=window.small3d=true;window.awaitedModels=new Map();
-window.inflate=async file=>{
- if(!/^[a-f0-9]{64}\.bin$/.test(file))throw Error("Некорректная модель");
- const r=await fetch(parent.sceneRoot+file);
- if(!r.ok)throw Error('Не удалось загрузить модель · '+r.status);
- return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()
+// Keep only in-flight downloads here. Parsed local meshes are cached by file in viewer.js.
+const transfers=new Map();
+window.inflate=file=>{
+ if(!/^[a-f0-9]{64}\.bin$/.test(file))return Promise.reject(Error("Некорректная модель"));
+ if(!transfers.has(file))transfers.set(file,(async()=>{
+   for(let i=0;;i++){
+     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
+     try{
+       const r=await fetch(parent.sceneRoot+file,{signal:controller.signal,cache:i?'reload':'default'});
+       if(!r.ok)throw Error('HTTP '+r.status);
+       let bytes=await r.arrayBuffer();
+       const header=new Uint8Array(bytes);
+       if(header[0]===31&&header[1]===139){
+         if(!window.DecompressionStream)throw Error('Обновите браузер для загрузки 3D');
+         bytes=await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+       }
+       const data=new DataView(bytes);
+       if(data.getUint32(0,true)!==0x46546c67||data.getUint32(8,true)!==bytes.byteLength)throw Error('Неполная модель');
+       return bytes;
+     }catch(e){
+       if(i>=2||!navigator.onLine||!window.DecompressionStream)throw e;
+       await new Promise(done=>setTimeout(done,450*3**i));
+     }finally{clearTimeout(timer)}
+   }
+ })().finally(()=>transfers.delete(file)));
+ return transfers.get(file);
 };
 window.bundle={skin:{"man":{"hair_color_gradient_points":[{"point":"0.89, 0.89, 0.69"},{"point":"0.92, 0.71, 0.43"},{"point":"0.68, 0.65, 0.45"},{"point":"0.75, 0.53, 0.29"},{"point":"0.55, 0.54, 0.35"},{"point":"0.63, 0.40, 0.20"},{"point":"0.40, 0.40, 0.25"},{"point":"0.57, 0.27, 0.12"},{"point":"0.29, 0.29, 0.18"},{"point":"0.47, 0.17, 0.07"},{"point":"0.24, 0.24, 0.15"},{"point":"0.40, 0.13, 0.03"},{"point":"0.16, 0.16, 0.10"},{"point":"0.15, 0.10, 0.07"},{"point":"0.14, 0.14, 0.09"},{"point":"0.12, 0.08, 0.06"},{"point":"0.11, 0.11, 0.08"},{"point":"0.10, 0.07, 0.05"},{"point":"0.09, 0.09, 0.07"},{"point":"0.08, 0.05, 0.05"},{"point":"0.05, 0.06, 0.06"},{"point":"0.03, 0.03, 0.04"},{"point":"0.04, 0.05, 0.05"},{"point":"0.01, 0.015, 0.035"}],"skin_color_gradient_points":[{"point":"1.0, 1.0, 1.0"},{"point":"0.90, 0.80, 0.72"},{"point":"0.87, 0.76, 0.70"},{"point":"0.76, 0.64, 0.60"},{"point":"0.85, 0.82, 0.65"},{"point":"0.76, 0.70, 0.55"},{"point":"0.68, 0.60, 0.45"},{"point":"0.60, 0.52, 0.36"},{"point":"0.82, 0.70, 0.45"},{"point":"0.71, 0.59, 0.38"},{"point":"0.60, 0.48, 0.29"},{"point":"0.49, 0.37, 0.22"},{"point":"0.50, 0.40, 0.30"},{"point":"0.43, 0.33, 0.25"},{"point":"0.36, 0.27, 0.20"},{"point":"0.33, 0.25, 0.17"},{"point":"0.35, 0.25, 0.21"},{"point":"0.30, 0.21, 0.18"},{"point":"0.25, 0.15, 0.12"},{"point":"0.20, 0.12, 0.09"},{"point":"0.22, 0.20, 0.16"},{"point":"0.17, 0.17, 0.15"},{"point":"0.13, 0.11, 0.09"},{"point":"0.09, 0.08, 0.04"}],"eye_color_gradient_points":[{"point":"0.6, 0.7, 0.8"},{"point":"0.42, 0.60, 0.9"},{"point":"0.32, 0.50, 0.6"},{"point":"0.2, 0.3, 0.4"},{"point":"0.05, 0.08, 0.15"},{"point":"0.32, 0.35, 0.41"},{"point":"0.99, 0.99, 0.99"},{"point":"0.5, 0.5, 0.4"},{"point":"0.4, 0.60, 0.25"},{"point":"0.35, 0.50, 0.30"},{"point":"0.31, 0.40, 0.15"},{"point":"0.06, 0.15, 0.06"},{"point":"0.40, 0.40, 0.15"},{"point":"0.55, 0.26, 0.11"},{"point":"0.40, 0.25, 0.10"},{"point":"0.50, 0.20, 0.05"},{"point":"0.27, 0.14, 0.05"},{"point":"0.11, 0.08, 0.05"},{"point":"0.06, 0.04, 0.03"},{"point":"0.02, 0.01, 0.01"}],"tattoo_color_gradient_points":[{"point":"0.33, 0.00, 0.00"},{"point":"0.50, 0.05, 0.00"},{"point":"0.66, 0.40, 0.00"},{"point":"0.66, 0.66, 0.00"},{"point":"0.10, 0.50, 0.00"},{"point":"0.40, 0.55, 0.66"},{"point":"0.00, 0.30, 0.50"},{"point":"0.30, 0.20, 0.60"},{"point":"0.80, 0.30, 0.40"},{"point":"1.00, 1.00, 1.00"},{"point":"0.33, 0.33, 0.33"},{"point":"0.05, 0.05, 0.05"}]},"woman":{"hair_color_gradient_points":[{"point":"0.89, 0.89, 0.69"},{"point":"0.92, 0.71, 0.43"},{"point":"0.68, 0.65, 0.45"},{"point":"0.75, 0.53, 0.29"},{"point":"0.55, 0.54, 0.35"},{"point":"0.63, 0.40, 0.20"},{"point":"0.40, 0.40, 0.25"},{"point":"0.57, 0.27, 0.12"},{"point":"0.29, 0.29, 0.18"},{"point":"0.47, 0.17, 0.07"},{"point":"0.24, 0.24, 0.15"},{"point":"0.40, 0.13, 0.03"},{"point":"0.16, 0.16, 0.10"},{"point":"0.15, 0.10, 0.07"},{"point":"0.14, 0.14, 0.09"},{"point":"0.12, 0.08, 0.06"},{"point":"0.11, 0.11, 0.08"},{"point":"0.10, 0.07, 0.05"},{"point":"0.09, 0.09, 0.07"},{"point":"0.08, 0.05, 0.05"},{"point":"0.05, 0.06, 0.06"},{"point":"0.03, 0.03, 0.04"},{"point":"0.04, 0.05, 0.05"},{"point":"0.01, 0.015, 0.035"}],"skin_color_gradient_points":[{"point":"1.0, 1.0, 1.0"},{"point":"0.90, 0.80, 0.72"},{"point":"0.87, 0.76, 0.70"},{"point":"0.76, 0.64, 0.60"},{"point":"0.85, 0.82, 0.65"},{"point":"0.76, 0.70, 0.55"},{"point":"0.68, 0.60, 0.45"},{"point":"0.60, 0.52, 0.36"},{"point":"0.82, 0.70, 0.45"},{"point":"0.71, 0.59, 0.38"},{"point":"0.60, 0.48, 0.29"},{"point":"0.49, 0.37, 0.22"},{"point":"0.50, 0.40, 0.30"},{"point":"0.43, 0.33, 0.25"},{"point":"0.36, 0.27, 0.20"},{"point":"0.33, 0.25, 0.17"},{"point":"0.35, 0.25, 0.21"},{"point":"0.30, 0.21, 0.18"},{"point":"0.25, 0.15, 0.12"},{"point":"0.20, 0.12, 0.09"},{"point":"0.22, 0.20, 0.16"},{"point":"0.17, 0.17, 0.15"},{"point":"0.13, 0.11, 0.09"},{"point":"0.09, 0.08, 0.04"}],"eye_color_gradient_points":[{"point":"0.6, 0.7, 0.8"},{"point":"0.42, 0.60, 0.9"},{"point":"0.32, 0.50, 0.6"},{"point":"0.2, 0.3, 0.4"},{"point":"0.05, 0.08, 0.15"},{"point":"0.32, 0.35, 0.41"},{"point":"0.99, 0.99, 0.99"},{"point":"0.5, 0.5, 0.4"},{"point":"0.4, 0.60, 0.25"},{"point":"0.35, 0.50, 0.30"},{"point":"0.31, 0.40, 0.15"},{"point":"0.06, 0.15, 0.06"},{"point":"0.40, 0.40, 0.15"},{"point":"0.55, 0.26, 0.11"},{"point":"0.40, 0.25, 0.10"},{"point":"0.50, 0.20, 0.05"},{"point":"0.27, 0.14, 0.05"},{"point":"0.11, 0.08, 0.05"},{"point":"0.06, 0.04, 0.03"},{"point":"0.02, 0.01, 0.01"}],"tattoo_color_gradient_points":[{"point":"0.33, 0.00, 0.00"},{"point":"0.50, 0.05, 0.00"},{"point":"0.66, 0.40, 0.00"},{"point":"0.66, 0.66, 0.00"},{"point":"0.10, 0.50, 0.00"},{"point":"0.40, 0.55, 0.66"},{"point":"0.00, 0.30, 0.50"},{"point":"0.30, 0.20, 0.60"},{"point":"0.80, 0.30, 0.40"},{"point":"1.00, 1.00, 1.00"},{"point":"0.33, 0.33, 0.33"},{"point":"0.05, 0.05, 0.05"}]}}};
-</script><script type="module" src="./viewer.js?v=5"></script></html>
+</script><script type="module">
+import('./viewer.js?v=6').catch(e=>{
+ document.getElementById('loading').hidden=true;
+ document.getElementById('error').textContent='Не удалось запустить 3D. Проверьте подключение и поддержку WebGL 2.';
+ document.getElementById('retry3d').hidden=false;
+ console.warn(e.message);
+});
+</script></html>

@@ -15,15 +15,12 @@ for(const [x,y,z,c,p] of [[3,5,4,0xffedce,2.25],[-3,1,1,0xc0dbff,1.08],[1,3,-4,0
 const loader=new GLTFLoader(),cache=new Map();
 let skin,activeRig;
 const gradients=window.bundle?.skin||await window.palette;
-function asset(id){
- if(!cache.has(id)){
-  const key=quality+'+'+id;
-  const buffer=window.bundle?window.inflate(window.bundle.assets[key]):window.awaitedModels.get(key);
-  window.awaitedModels.delete(key);
-  const job=buffer?buffer.then(b=>b?loader.parseAsync(b,''):loader.loadAsync('./assets/'+key)):loader.loadAsync('./assets/'+key);
-  cache.set(id,job.catch(e=>{cache.delete(id);throw e}));
+function asset(file){
+ if(!cache.has(file)){
+  const job=window.inflate(file).then(b=>loader.parseAsync(b,''));
+  cache.set(file,job.catch(e=>{cache.delete(file);throw e}));
  }
- return cache.get(id);
+ return cache.get(file);
 }
 function trim(keep){
  for(const [id,p] of cache){
@@ -41,7 +38,7 @@ function trim(keep){
 }
 let current='',zoom=1,dist=4.2,drag,closeUp=false,revision=0,latest,mixer;
 
-const home=window.roomMode?await (await import('./home.js?v=5')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
+const home=window.roomMode?await (await import('./home.js?v=6')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
 function size(){
  if(home){home.size();return}
  camera.aspect=stage.clientWidth/stage.clientHeight;
@@ -237,9 +234,10 @@ async function makePeer(manifest,mode){
 async function render(msg,mode,source){
  const tok=++revision,start=performance.now(),parts=msg.parts[mode],look=msg.looks[mode],face=look.face;
  skin=gradients[msg.gender];
- el('error').textContent='';
+ el('error').textContent='';el('retry3d').hidden=true;
  try{
-  const loaded=await Promise.all(Object.entries(parts).map(async([k,id])=>[k,await asset(id)]));
+  const files=Object.entries(parts).map(([k,id])=>[k,window.bundle.assets[quality+'+'+id]]);
+  const loaded=await Promise.all(files.map(async([k,file])=>[k,await asset(file)]));
   if(tok!==revision)return;
   const {group,hero,rig}=assemble(loaded,msg,mode);
   if(mixer?.getRoot()!==hero.scene){
@@ -250,7 +248,7 @@ async function render(msg,mode,source){
   pivot.clear();pivot.add(group);
 
   activeRig=rig;if(home){home.setHero(group,mixer,hero,rig,msg);home.panel(panel);}else center(group);
-  trim(Object.values(parts));
+  trim(files.map(([,file])=>file));
   if(!home)pivot.rotation.y=current?pivot.rotation.y:-.14;
   current=mode;size();if(panel?.control)parent.reportMotion({mode});
   for(const k of ['civilian','battle'])el(k).classList.toggle('on',k===mode);
@@ -260,16 +258,31 @@ async function render(msg,mode,source){
   else el('ref').hidden=el('caption').hidden=true;
   const elapsed=performance.now()-start;
   r.render(scene,home?.camera||camera);
+  failedMode=null;
+  if(document.body.dataset.room)el('loading').hidden=true;
   document.body.dataset.ready='true';performance.mark('blt-frame');
   const event={live:msg.live,source,mode,ms:Math.round(elapsed),received:Date.now(),sent:msg.time,body:parts.body,legs:parts.legs};
   window.history3d.push(event);if(window.history3d.length>120)window.history3d.shift();
   console.log(JSON.stringify(event));
 
- }catch(e){if(tok===revision){fingerprint="";stamp="";el('error').textContent=e.message;console.error(e)}}
+ }catch(e){if(tok===revision){fingerprint=stamp='';failedMode=mode;
+   el('loading').hidden=true;
+   el('error').textContent='Не удалось загрузить персонажа. '+(navigator.onLine?e.message:'Нет подключения.');
+   el('retry3d').hidden=false;console.warn(e.message)}}
 }
 window.history3d=[];
 for(const k of ['battle','civilian'])el(k).onclick=()=>{if(latest){fingerprint='';render(latest,k,'local')}};
-let fingerprint='';
+let fingerprint='',failedMode;
+function retry(){
+ if(failedMode&&latest&&navigator.onLine)render(latest,failedMode,'retry');
+}
+addEventListener('online',retry);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)retry()});
+el('retry3d').onclick=()=>{if(failedMode&&latest)render(latest,failedMode,'retry');else location.reload()};
+r.domElement.addEventListener('webglcontextlost',e=>{
+ e.preventDefault();el('error').textContent='Восстанавливаем 3D…';el('retry3d').hidden=false;
+});
+r.domElement.addEventListener('webglcontextrestored',()=>location.reload());
 function accept(msg){
  if(msg.error){
   ++revision;latest=null;fingerprint='';pivot.clear();el('status').textContent=msg.error;
@@ -281,7 +294,7 @@ function accept(msg){
  const changedMode=!latest||latest.state.mode!==msg.state.mode;
  const mode=changedMode?msg.state.mode:(current||msg.state.mode);
  latest=msg;
- const key=JSON.stringify([msg.home,msg.state.hero,msg.parts[mode],msg.looks[mode],mode]);
+ const key=JSON.stringify([msg.home,msg.state.hero,msg.parts[mode],msg.looks[mode],mode,Object.values(msg.parts[mode]).map(id=>window.bundle.assets[quality+'+'+id])]);
  if(fingerprint===key)return;
  fingerprint=key;
  render(msg,mode,msg.live?'game':'snapshot');
@@ -307,10 +320,11 @@ window.applyPanel=(state)=>{
  pivot.visible=!state.hide;
  if(!state.manifest){
    ++revision;latest=null;current=stamp=fingerprint='';pivot.clear();
+   failedMode=null;delete document.body.dataset.ready;el('error').textContent='';el('retry3d').hidden=true;
    el('loading').hidden=false;el('loading').textContent=state.text;return;
  }
  const {msg,assets}=state.manifest;
- const key=[msg.state.hero,msg.time,msg.home.HouseLevel,state.control].join('|');
+ const key=JSON.stringify([msg.state.hero,msg.time,msg.home.HouseLevel,state.control,assets]);
  if(stamp!==key||changed){
    stamp=key;window.bundle.assets=assets;accept(msg);
  }

@@ -67,7 +67,20 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
  let mixer,hero,rig,playing,goal=[],target=null,act=null,t=0,yaw=0,localKey='',stamp='',saved={},fresh=false,hammer;
  const say=s=>$('hint').textContent=s;
  const normalHint=()=>say(!control?'Просмотр · для прогулки нужен свой открытый дом и вход через Twitch':editing?'Выбери предмет и нажми на свободное место.':((room==='yard'&&actual<4?'Предпросмотр двора · IV уровень. ':room==='shop'&&actual<3?'Предпросмотр мастерской · III уровень. ':'')+'Нажми на пол или предмет.'));
- const source=(key,path)=>{if(!cache.has(key))cache.set(key,loader.loadAsync('./room/'+path+'.glb').catch(e=>{cache.delete(key);throw e}));return cache.get(key)};
+ async function loadRoom(path){
+   for(let i=0;;i++)try{
+     const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),18000);
+     try{
+       const r=await fetch('./room/'+path+'.glb',{signal:abort.signal,cache:i?'reload':'default'});
+       if(!r.ok)throw Error('HTTP '+r.status);
+       return await loader.parseAsync(await r.arrayBuffer(),'');
+     }finally{clearTimeout(timer)}
+   }catch(e){
+     if(i>=2||!navigator.onLine)throw e;
+     await new Promise(resolve=>setTimeout(resolve,450*3**i));
+   }
+ }
+ const source=(key,path)=>{if(!cache.has(key))cache.set(key,loadRoom(path).catch(e=>{cache.delete(key);throw e}));return cache.get(key)};
  const prop=name=>source(name,'prop-'+name);
  const motion=key=>source(key,'motion-anim_'+clips[key]);
  const tiles=new Map(),texture=new T.TextureLoader();
@@ -170,7 +183,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
   const current=mixer;
   motion(key).then(g=>{if(current===mixer)actions[key]=mixer.clipAction(g.animations[0])}).catch(e=>say(e.message));
  }
- let control=false,owner=false,desired=[],petSpec,pet,pendingPet;
+ let control=false,owner=false,desired=[],petSpec,pet,pendingPet,petRetry,petFailures=0;
  const peers=new Map();
  function report(clip='idle',point=pivot.position,item=''){
    if(control)parent.reportMotion({x:point.x,z:point.z,yaw,clip,item});
@@ -236,7 +249,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
    for(const p of peers.values())if(!byId.has(p.id))forget(p);
    for(const d of desired){
      const key=d.id,mode=d.motion.mode||'civilian',msg=d.manifest.msg;
-     const outfit=JSON.stringify([msg.state.hero,msg.parts[mode],msg.looks[mode],mode]);
+     const outfit=JSON.stringify([msg.state.hero,msg.parts[mode],msg.looks[mode],mode,d.manifest.assets]);
      let p=peers.get(key);
      if(p?.outfit!==outfit){
        if(p)forget(p);
@@ -256,6 +269,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
    const dest=p.route[0];
    if(!dest)return;
    const pt=p.root.position,d=dist(pt,dest);
+   if(!Number.isFinite(p.yaw))p.yaw=0;
    if(d>.001)p.yaw=Math.atan2(dest.x-pt.x,dest.z-pt.z);
    if(d<=dt*speed+.005){pt.copy(dest);p.route.shift()}
    else pt.lerp(dest,dt*speed/d);
@@ -288,10 +302,11 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
  }
  function yardPet(){
    const kind=room==='yard'&&petSpec?.Kind;
-   if(pet&&pet.kind!==kind){disposeModel(pet.root);pet=null}
-   if(!loaded||!['dog','cat','chicken'].includes(kind)||pet||pendingPet)return;
+   if(pet&&pet.kind!==kind){pet.mix.stopAllAction();disposeModel(pet.root);pet=null}
+   if(!kind){clearTimeout(petRetry);petRetry=null;petFailures=0;return}
+   if(!loaded||!['dog','cat','chicken'].includes(kind)||pet||pendingPet||petRetry)return;
    pendingPet=true;
-   loader.loadAsync('./room/'+kind+'.glb').then(g=>{
+   loadRoom(kind).then(g=>{
       if(room!=='yard'||kind!==petSpec?.Kind){disposeModel(g.scene);return}
       const root=new T.Group();root.add(g.scene);
       g.scene.scale.multiplyScalar(kind==='dog' ? .73:.94);
@@ -302,8 +317,15 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
       mix.update(0);g.scene.position.y-=new T.Box3().setFromObject(g.scene,true).min.y;
       if(!idle&&walk){walk.stop();walk.paused=false}
       root.position.copy(nearest({x:-1,z:.6}));scene.add(root);
-      pet={root,mix,kind,idle,walk,route:[]};
-   }).catch(console.warn).finally(()=>{pendingPet=false});
+      g.scene.traverse(n=>{if(n.isSkinnedMesh)n.frustumCulled=false});
+      pet={root,mix,kind,idle,walk,route:[],yaw:0};
+      petFailures=0;
+   }).catch(e=>{
+      console.warn('Питомец',e.message);
+      if(room==='yard'&&kind===petSpec?.Kind){
+        petRetry=setTimeout(()=>{petRetry=null;yardPet()},Math.min(30000,1200*2**Math.min(5,petFailures++)));
+      }
+   }).finally(()=>{pendingPet=false;if(kind!==petSpec?.Kind)yardPet()});
  }
  function holdCup(){
   const owner=act;
@@ -361,7 +383,8 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
  const ember=new T.IcosahedronGeometry(.6,0),fireMats=[0xff6723,0xffbc47,0xffdd85].map(color=>new T.MeshBasicMaterial({color,transparent:true,opacity:.83}));
  async function change(key){
   const seq=++version;for(const p of peers.values())forget(p);
-  loaded=false;edit(false);world.clear();objects=[];bulbs.length=0;room=key;camera.zoom=1;camera.updateProjectionMatrix();
+  loaded=false;edit(false);world.clear();objects=[];bulbs.length=0;room=key;yardPet();
+  $('error').textContent='';$('retry3d').hidden=true;camera.zoom=1;camera.updateProjectionMatrix();
   $('loading').hidden=false;$('loading').textContent='Открываем · '+labels[room];
   for(let b of $('rooms').children)b.classList.toggle('on',b.dataset.room===key);
   const yard=key==='yard';
@@ -442,9 +465,13 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
    orbit();
    const pos=nearest({x:control&&!owner?1.62:.36,z:1.26});
    pivot.position.set(pos.x,.02,pos.z);pivot.rotation.y=yaw=.18;
+   if(pet){
+     pet.route=[];pet.walk?.stop();pet.idle?.play();
+     pet.root.position.copy(nearest(pet.root.position));
+   }
    loaded=true;$('loading').hidden=true;document.body.dataset.room=key;syncPeers();yardPet();report();
    normalHint();
-  }catch(e){if(seq===version){$('loading').hidden=true;$('error').textContent=e.message;console.error(e)}}
+  }catch(e){if(seq===version){$('loading').hidden=true;$('error').textContent='Не удалось открыть комнату. '+e.message;$('retry3d').hidden=false;console.warn(e.message)}}
  }
  const step=.18;
  function free(x,z){
@@ -645,7 +672,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
    change(room);
   }
  }
- if(location.search.includes('check'))window.houseQA=()=>({room,loaded,control,peers:[...peers.values()].map(p=>[p.id,!!p.root,p.key,p.root?.position.toArray()]),pet:pet?.kind,grip:cup?.visible||hammer?.visible,azimuth,elevation,walking:goal.length,action:act?.clip,playing:playing?.getClip()?.name,pelvis:rig?.bones[0].position.z,at:playing?.time,position:pivot.position.toArray(),items:objects.map(o=>{
+ if(location.search.includes('check'))window.houseQA=()=>({room,loaded,control,peers:[...peers.values()].map(p=>[p.id,!!p.root,p.key,p.root?.position.toArray()]),pet:pet?.kind,petVisible:!!pet&&pet.root.parent===scene&&pet.root.matrixWorld.elements.every(Number.isFinite),petPos:pet?.root.position.toArray(),petMoving:!!pet?.route.length,grip:cup?.visible||hammer?.visible,azimuth,elevation,walking:goal.length,action:act?.clip,playing:playing?.getClip()?.name,pelvis:rig?.bones[0].position.z,at:playing?.time,position:pivot.position.toArray(),items:objects.map(o=>{
   const p=o.group.position.clone();p.y=o.h*.48;p.project(camera);const b=stage.getBoundingClientRect();return [o.id,b.left+(p.x+1)*b.width/2,b.top+(1-p.y)*b.height/2,o.group.position.toArray()];})});
  return {size,camera,tick,setHero,panel(state){
    const {room:key,layout,pets}=state;

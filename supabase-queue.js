@@ -22,7 +22,27 @@
   let stateChannel = null;
   let stateHouseId = "";
   let stateHandlers = null;
-  let lastStateRow = null;
+  let lastStateRow = null, recovery, attempts=0, generation=0, lastRecovery=0;
+  // Catch a missed update between the initial REST read and the realtime subscription.
+  function recover(delay=450){
+    if(recovery||!stateHouseId||document.hidden||!navigator.onLine)return;
+    const id=stateHouseId;
+    recovery=setTimeout(async()=>{
+      recovery=null;
+      if(id!==stateHouseId||document.hidden||!navigator.onLine)return;
+      lastRecovery=Date.now();
+      const packed=await window.BLTHouseSupabaseQueue.fetchState(id);
+      if(packed&&id===stateHouseId)stateHandlers?.onState?.(packed);
+    },delay);
+  }
+  function resume(){
+    if(Date.now()-lastRecovery>2000){attempts=0;recover()}
+  }
+  addEventListener('online',resume);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume()});
+  function retryMissing(){
+    if(attempts<4)recover([1000,2500,6000,14000][attempts++]);
+  }
 
   function getClient() {
     if (!enabled()) return null;
@@ -70,6 +90,7 @@
       channel.subscribe(function (status) {
         if (status === "SUBSCRIBED") {
           clearTimeout(timer);
+          if(channel===stateChannel)recover(100);
           finish(true);
         } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
           clearTimeout(timer);
@@ -197,14 +218,23 @@
     return r.json();
   };
   async function receive(row){
-    if(!row)return null;
+    if(!row){retryMissing();return null}
+    const order=++generation;
     const viewer=window.BLTHouseTwitch?.user?.login||"";
     if(viewer&&viewer.toLowerCase()===row.owner_player_id&&window.BLTHouseTwitch?.token){
       try{row=await window.houseApi({op:"view",house_id:row.house_id})}
       catch(e){if(!window.ownerWarning){window.ownerWarning=true;toast('Доступен только просмотр. '+e.message)}}
     }
     if(!row||row.house_id!==parseRoute().houseId)return null;
-    if(lastStateRow&&lastStateRow.ts>row.ts)return pickHouseFromRow(lastStateRow,viewer);
+    if(viewer!==(window.BLTHouseTwitch?.user?.login||""))return null;
+    if(lastStateRow?.house_id===row.house_id){
+      const older=Number(row.ts)<Number(lastStateRow.ts);
+      const same=Number(row.ts)===Number(lastStateRow.ts);
+      if(older||(same&&order<generation&&Number(row.manifest?.msg?.time||0)<=Number(lastStateRow.manifest?.msg?.time||0)))
+        return pickHouseFromRow(lastStateRow,viewer);
+    }
+    if(!row.manifest&&(row.public_house||row.owner_house))retryMissing();
+    else attempts=0;
     lastStateRow=row;
     window.sceneData(row);
     return pickHouseFromRow(row,viewer);
@@ -260,7 +290,7 @@
       try {
         return await fetchStateRaw(houseId, viewer);
       } catch (e) {
-        console.warn("fetchStateRaw", e);
+        retryMissing();console.warn("fetchStateRaw", e);
         return null;
       }
     },
@@ -335,6 +365,7 @@
         } catch (e) {}
         stateChannel = null;
       }
+      clearTimeout(recovery);recovery=null;attempts=0;lastStateRow=null;
       stateHouseId = "";
     },
   };
