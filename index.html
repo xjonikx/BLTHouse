@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <base href="/BLTHouse/">
 <title>BLT House</title>
-<script src="config.js?v=9"></script>
+<script src="config.js?v=10"></script>
 <script async src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="supabase-queue.js?v=9"></script>
-<script src="visits.js?v=9"></script>
+<script src="supabase-queue.js?v=10"></script>
+<script src="visits.js?v=10"></script>
 <script>
 window.sceneRoot=window.BLT_HOUSE_EXT.supabaseUrl+'/storage/v1/object/public/blt-models/';
 let sceneRow=null,layoutTimer,unsaved=null;
@@ -226,7 +226,7 @@ header{
 .modal-box{border-radius:4px}
 .footer{height:auto;background:#0c0f0c}
 </style>
-<link rel="stylesheet" href="house.css?v=9">
+<link rel="stylesheet" href="house.css?v=10">
 </head>
 <body>
 <div class="app" id="app" style="display:none">
@@ -248,7 +248,7 @@ header{
 <nav class="tabs" id="tabs"></nav>
 <div class="body">
   <section class="viewer">
-    <iframe id="homeFrame" title="Интерактивный дом" src="./house3d/index.html?v=9" style="border:1px solid #554f43;border-radius:13px;width:100%;height:100%;display:block"></iframe>
+    <iframe id="homeFrame" title="Интерактивный дом" src="./house3d/index.html?v=10" style="border:1px solid #554f43;border-radius:13px;width:100%;height:100%;display:block"></iframe>
   </section>
   <aside class="side">
     <div class="side-section">
@@ -700,7 +700,7 @@ function renderHeader(){
 }
 
 function iconUrl(key){
-  const icon=({chest:'storage',table:'tavern',bed:'house',fireplace:'house',weapon:'sword',armor:'clothes',horse:'stable',misc:'shop',material:'wood'})[key]||key;
+  const icon=key;
   return 'assets/native/icon_'+icon+'.png';
 }
 function itemPngId(it){
@@ -803,8 +803,8 @@ function renderSide(){
   } else if(currentTab==='shop_clothes'){
     const n=(house.shopItems||[]).filter(it=>String(it.ShopKind||it.shopKind||'').toLowerCase()==='clothes').length;
     html=`<div class="kicker">Снаряжение · ${esc(house.shopSettlementName||house.locationName||'—')}</div>
-      <div class="notice">${esc(house.shopStatus||'Гражданская одежда с рынка города.')} · в списке ${n}</div>
-      <div style="margin-top:12px" class="list">${shopList('clothes')}</div>
+      <div class="notice">${esc(house.shopStatus||'Одежда, броня и оружие с городского рынка.')} · в списке ${n}</div>
+      <div class="notice">После покупки откройте хранилище и выберите «Для дома» или «В бой».</div><div style="margin-top:12px" class="list">${shopList('clothes')}</div>
       <div style="margin-top:12px" class="btns">${actionsHtml('shop_clothes')}</div>`;
   } else if(currentTab==='storage'){
     const pct=house.storageCapacity?Math.round(100*(house.storageUsed||0)/house.storageCapacity):0;
@@ -849,6 +849,10 @@ function peopleList(arr){
 function actionButton(action,label,id=''){
  return canRunGameActions()?`<button type="button" class="btn-sell" data-ui="act" data-action="${action}" data-target="${escAttr(id)}">${esc(label)}</button>`:'';
 }
+window.strokePet=id=>{
+  if(currentTab!=='yard'||!canRunGameActions()||!id||id!==house.pets?.[0]?.PetId)return;
+  document.querySelector('#rightContent [data-action="pet_pat"]')?.click();
+};
 function yardList(){
  const rows=[];
  if(isOwnerNow()){
@@ -858,7 +862,7 @@ function yardList(){
   const food=(house.storageGoods||[]).filter(x=>x.IsFood&&x.Count>0);
   (house.pets||[]).forEach((p,i)=>{
     const label=({cat:'Кот',dog:'Собака',chicken:'Курица',goose:'Гусь'})[p.Kind]||'Питомец';
-    const feed=food.length?`<select aria-label="Еда со склада" id="petFood" style="max-width:100%">${food.map(x=>`<option value="${escAttr(x.EntryId)}">${esc(x.Name)} × ${x.Count}</option>`).join('')}</select>${actionButton('pet_feed','Покормить · 1 шт.',p.PetId)}`:'<small>Купите еду в товарах</small>';
+    const feed=food.length?`<select aria-label="Еда со склада" id="petFood" style="max-width:100%">${food.map(x=>`<option value="${escAttr(x.EntryId)}">${esc(x.Name)} × ${x.Count}</option>`).join('')}</select>${actionButton('pet_feed','Покормить · 1 шт.',p.PetId)}`:'<button class="btn-sell" onclick="switchTab(\'shop_goods\')">Купить еду</button>';
     rows.push(`<div class="list-item"><div class="txt"><b>${esc(p.Name)} · ${label}</b><small>${i?'В домике':'Во дворе'} · доверие ${Number(p.Bond)||0}/100</small>
     ${canRunGameActions()?(i?actionButton('pet_select','Позвать',p.PetId):`<div class="row-acts">${actionButton('pet_pat','Погладить',p.PetId)}${feed}</div>`):''}</div></div>`);
   });
@@ -937,12 +941,12 @@ function shopList(kind){
     const avail=it.Available||it.available||0;
     const sk=it.ShopKind||it.shopKind||'goods';
     const globalIdx = all.indexOf(it);
-    const iconSrc = itemIconSrc(it);
+
     const inspect=`<button type="button" class="btn-inspect" data-ui="inspect" data-src="shop" data-idx="${escAttr(String(globalIdx))}">Осмотреть</button>`;
     const btns=`<span class="row-acts">${inspect}${owner&&id?`
       <button type="button" class="btn-sell" data-ui="act" data-action="buy_shop_item" data-target="${escAttr(String(id))}" data-price="${Number(price)}" data-max="${avail}">Купить · ${price}</button>`:''}
     </span>`;
-    return `<div class="list-item">${iconSrc?`<img class="ico" src="${esc(iconSrc)}" alt="">`:''}<div class="txt"><b>${esc(name)}</b><small>${sk==="clothes"?(it.Civilian?"Оба комплекта":"Для боя"):it.IsFood?"Еда":"Товар"} · на рынке ${avail} · цена ${price}</small></div>${btns}</div>`;
+    return `<div class="list-item">${itemIconImg(it)}<div class="txt"><b>${esc(name)}</b><small>${sk==="clothes"?(it.Civilian?"Оба комплекта":"Для боя"):it.IsFood?"Еда":"Товар"} · на рынке ${avail} · цена ${price}</small></div>${btns}</div>`;
   }).join('');
   const total = wantClothes ? Number(house.shopClothesTotal||0) : Number(house.shopGoodsTotal||0);
   const haveMore = (total > 0 && items.length < total) || items.length > shown.length;
@@ -1065,7 +1069,7 @@ function bindRightContentUi(){
       postAction(action, extra).then(r=>{
         if(!r.ok)return;
         const frame=document.getElementById('homeFrame').contentWindow;
-        if(action==='pet_pat'||action==='pet_feed')frame.petInteraction?.(action);
+        if((action==='pet_pat'||action==='pet_feed')&&target===house.pets?.[0]?.PetId)frame.petInteraction?.(action);
         if(action.startsWith('wear_'))frame.document.getElementById(action.slice(5))?.click();
       });
       return;

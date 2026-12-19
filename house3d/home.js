@@ -74,7 +74,9 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
      try{
        const r=await fetch('./room/'+path+'.glb',{signal:abort.signal,cache:i?'reload':'default'});
        if(!r.ok)throw Error('HTTP '+r.status);
-       return await loader.parseAsync(await r.arrayBuffer(),'');
+       const bytes=await r.arrayBuffer();
+       if(abort.signal.aborted)throw Error('Истекло время загрузки комнаты');
+       return await Promise.race([loader.parseAsync(bytes,''),new Promise((_,fail)=>abort.signal.addEventListener('abort',()=>fail(Error('Повторите загрузку комнаты')),{once:true}))]);
      }finally{clearTimeout(timer)}
    }catch(e){
      if(i>=2||!navigator.onLine)throw e;
@@ -338,6 +340,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
       if(!idle&&walk){walk.stop();walk.paused=false}
       root.position.copy(nearest({x:-1,z:.6}));scene.add(root);
       g.scene.traverse(n=>{if(n.isSkinnedMesh)n.frustumCulled=false});
+      root.userData.pet=true;
       pet={root,mix,kind,idle,walk,route:[],yaw:0};followPetGoal();
       petFailures=0;
    }).catch(e=>{
@@ -633,8 +636,11 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
   const bounds=stage.getBoundingClientRect();
   ray.setFromCamera(new T.Vector2((e.clientX-bounds.left)/bounds.width*2-1,1-(e.clientY-bounds.top)/bounds.height*2),camera);
   const p=ray.ray.intersectPlane(ground,new T.Vector3());
-  let obj=ray.intersectObjects(objects.map(o=>o.group),true)[0]?.object;
-  while(obj&&!obj.userData.object)obj=obj.parent;
+  const targets=objects.map(o=>o.group);
+  if(pet&&owner&&!editing&&room==='yard')targets.push(pet.root);
+  let obj=ray.intersectObjects(targets,true)[0]?.object;
+  while(obj&&!obj.userData.object&&!obj.userData.pet)obj=obj.parent;
+  if(obj?.userData.pet)return {p,o:{id:'pet',title:'Погладить · '+petSpec.Name}};
   return {p,o:obj?.userData.object};
  }
  const touch=new Map();
@@ -671,7 +677,8 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
   if(editing){
    if(selected&&p&&(Math.hypot(e.clientX-a.x,e.clientY-a.y)>5||!o))move(selected,Math.round(p.x*10)/10,Math.round(p.z*10)/10);
    else if(o)select(o);
-  }else if(o||p)go(p,o);
+  }else if(o?.id==='pet')parent.strokePet?.(petSpec.PetId);
+  else if(o||p)go(p,o);
  };
  stage.onpointercancel=e=>{touch.delete(e.pointerId);down=null};
  $('camera').onclick=()=>{azimuth=.252;elevation=.49;zoom(1);orbit()};
@@ -720,6 +727,7 @@ export async function createHome({scene,r,pivot,stage,loader,lite,makePeer}){
    control=state.control;owner=state.owner;desired=state.peers;petSpec=pets[0];
    $('pose').disabled=!control;
    if(changedControl)stop();
+   if(control&&key===room&&((target&&seatTaken(target))||(act?.obj&&seatTaken(act.obj))))window.seatBusy(target?.id||act?.obj?.id);
    $('edit').hidden=!owner;
    if(!owner&&editing)edit(false);
    const next=JSON.stringify(layout||{});

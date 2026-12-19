@@ -15,9 +15,13 @@ for(const [x,y,z,c,p] of [[3,5,4,0xffedce,2.25],[-3,1,1,0xc0dbff,1.08],[1,3,-4,0
 const loader=new GLTFLoader(),cache=new Map();
 let skin,activeRig;
 const gradients=window.bundle?.skin||await window.palette;
+function deadline(promise,limit=25000){
+ let timer;
+ return Promise.race([promise,new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('Слишком долгая загрузка 3D')),limit)})]).finally(()=>clearTimeout(timer));
+}
 function asset(file){
  if(!cache.has(file)){
-  const job=window.inflate(file).then(b=>loader.parseAsync(b,''));
+  const job=window.inflate(file).then(b=>deadline(loader.parseAsync(b,'')));
   cache.set(file,job.catch(e=>{cache.delete(file);throw e}));
  }
  return cache.get(file);
@@ -38,7 +42,7 @@ function trim(keep){
 }
 let current='',zoom=1,dist=4.2,drag,closeUp=false,revision=0,latest,mixer;
 
-const home=window.roomMode?await (await import('./home.js?v=9')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
+const home=window.roomMode?await (await import('./home.js?v=10')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
 function size(){
  if(home){home.size();return}
  camera.aspect=stage.clientWidth/stage.clientHeight;
@@ -227,7 +231,7 @@ async function makePeer(manifest,mode){
  const {msg,assets}=manifest;
  const loaded=await Promise.all(Object.entries(msg.parts[mode]).map(async([k,id])=>{
    const bytes=await window.inflate(assets[quality+'+'+id]);
-   return [k,await loader.parseAsync(bytes,'')];
+   return [k,await deadline(loader.parseAsync(bytes,''))];
  }));
  return assemble(loaded,msg,mode);
 }
@@ -298,14 +302,6 @@ function accept(msg){
  if(fingerprint===key)return;
  fingerprint=key;
  render(msg,mode,msg.live?'game':'snapshot');
-}
-function connect(){
- const ws=window.initialSocket||new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws'+(query.has('house')?'?house='+encodeURIComponent(query.get('house')):''));
- window.initialSocket=null;
- if(window.initialState){accept(window.initialState);window.initialState=null}
- if(ws.readyState===WebSocket.CLOSED){setTimeout(connect,2500);return}
- ws.onmessage=e=>accept(JSON.parse(e.data));
- ws.onclose=()=>{el('status').classList.remove('live');el('status').textContent='Нет связи';setTimeout(connect,2500)};
 }
 const clock=new T.Clock();
 function frame(){
