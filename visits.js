@@ -23,7 +23,7 @@ window.houseVisits=(()=>{
        if(record.busy||sources.get(id)!==record||document.hidden)return;
        record.busy=true;
        try{
-         const {data,error}=await db.from('blt_house_public').select('manifest,owner_player_id,ts').eq('house_id',id).maybeSingle();
+         const {data,error}=await window.houseRead(db.from('blt_house_public').select('manifest,owner_player_id,ts').eq('house_id',id).maybeSingle());
          if(error)retry();else apply(data||{manifest:null});
        }catch{retry()}finally{record.busy=false}
      }
@@ -37,7 +37,18 @@ window.houseVisits=(()=>{
     const names={hall:'зал',shop:'мастерская',family:'семья',yard:'двор'};
     const active=[...roster.values()].filter(v=>v.motion.clip!=='leave');
     el.style.whiteSpace='pre-line';
-    el.textContent=active.map(v=>v.actor+' · '+names[v.room]).join('\n')||'Пока никого';
+    el.replaceChildren();
+    for(const v of active){
+      const line=document.createElement('div');
+      line.textContent=v.actor+' · '+names[v.room];
+      if(owner&&v.actor!==login&&canRunGameActions()){
+        const btn=document.createElement('button');btn.className='btn-sell';btn.textContent='Завершить визит';
+        btn.onclick=()=>{if(confirm('Закрыть вход для '+v.actor+' на 3 игровых дня?'))postAction('kick',{target:v.actor})};
+        line.append(btn);
+      }
+      el.append(line);
+    }
+    if(!active.length)el.textContent='Пока никого';
  };
  function paint(){
    window.renderHouseVisitors();
@@ -56,13 +67,20 @@ window.houseVisits=(()=>{
    for(const [id,s] of sources)if(!keep.has(id)){clearTimeout(s.timer);s.channel.unsubscribe();sources.delete(id)}
    const home=row.owner_house||row.public_house;
    const pets=home?.Pets??row.public_house?.Pets??[];
-   frame.applyPanel({room,owner,control,peers,pets,layout:unsaved||row.layout||{},
+   const host=roster.get(row.owner_player_id);
+   frame.applyPanel({room,owner,control,peers,pets,cabinet:!!home?.HasCabinet,petGoal:host?.motion?.pet,layout:unsaved||row.layout||{},
      hide:!control&&peers.some(p=>p.id===row.owner_player_id),
      manifest:manifest&&{...manifest,msg:{...manifest.msg,home:{HouseId:dest,HouseLevel:home?.HouseLevel||1}}},
      text:visible?'Ожидаем 3D-модель из игры…':'Владелец закрыл дом'});
  }
  function incoming(v){
    if(!v?.motion||v.house_id!==dest||roster.get(v.actor)?.stamp>v.stamp)return;
+   if(v.motion.clip==='leave'){
+     roster.delete(v.actor);
+     if(v.actor===login&&!owner)self=null;
+     paint();return;
+   }
+   if(Number(v.stamp)<Date.now()-75000)return;
    roster.set(v.actor,{...v,expires:Math.min(Date.now()+75000,Number(v.stamp)+75000)});paint();
  }
  async function refresh(){
@@ -75,13 +93,15 @@ window.houseVisits=(()=>{
    if(!row?.run_id||!login||!navigator.onLine||!row?.public_house||row.public_house.AllowForeignViewing===false||document.hidden)return;
    if(busy){pending=true;return}
    pending=false;busy=true;
-   const who=login,run=row.run_id;
+   const who=login,run=row.run_id,sent=motion,area=room;
    window.houseApi({house_id:dest,op:'visit',room,motion}).then(v=>{
      if(login!==who||run!==row?.run_id)return;
+     if(v.source==='occupied'){if(area===room&&motion.item===sent.item)frame?.seatBusy?.(sent.item);return}
      if(self!==v.source){self=v.source;paint()}
    }).catch(()=>{}).finally(()=>{setTimeout(()=>{busy=false;if(pending)send()},350)});
  }
  window.reportMotion=v=>{
+   if(!motion)return;
    if(!owner&&!self)return;
    if(Object.keys(v).every(k=>motion[k]===v[k]))return;
    motion={...motion,...v,seq:++seq};send();
@@ -92,6 +112,10 @@ window.houseVisits=(()=>{
    for(const s of sources.values()){s.retries=0;s.refresh()}
  }
  document.addEventListener('visibilitychange',resume);
+ addEventListener('pagehide',()=>{
+   if(!self||!motion||!row?.run_id||!login)return;
+   window.houseApi({house_id:dest,op:'visit',room,motion:{...motion,clip:'leave'}}).catch(()=>{});
+ });
  addEventListener('online',resume);
  setInterval(()=>{
    if(!dest||document.hidden)return;
@@ -110,7 +134,7 @@ window.houseVisits=(()=>{
      channel=db.channel('visits:'+dest).on('postgres_changes',{event:'*',schema:'public',table:'blt_house_visits',filter:'house_id=eq.'+dest},e=>incoming(e.new))
        .subscribe(s=>{if(s==='SUBSCRIBED')refresh()});
    }
-   if(move){motion=idle();send()}
+   if(move){const pet=owner&&motion?.pet;motion=idle();if(pet)motion.pet=pet;send()}
    paint();
  };
 })();

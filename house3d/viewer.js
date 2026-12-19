@@ -38,7 +38,7 @@ function trim(keep){
 }
 let current='',zoom=1,dist=4.2,drag,closeUp=false,revision=0,latest,mixer;
 
-const home=window.roomMode?await (await import('./home.js?v=7')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
+const home=window.roomMode?await (await import('./home.js?v=9')).createHome({scene,r,pivot,stage,loader,lite,makePeer}):null;
 function size(){
  if(home){home.size();return}
  camera.aspect=stage.clientWidth/stage.clientHeight;
@@ -315,8 +315,8 @@ function frame(){
 let panel,stamp;
 let missingTimer;
 window.applyPanel=(state)=>{
- clearTimeout(missingTimer);
- if(!state.manifest && !state.hide)missingTimer=setTimeout(()=>{
+ if(state.manifest||state.hide){clearTimeout(missingTimer);missingTimer=null}
+ if(!missingTimer&&!state.manifest && !state.hide)missingTimer=setTimeout(()=>{
    el('retry3d').hidden=false;
    el('error').textContent='Модель ещё не поступила из игры. Можно обновить просмотр.';
  },15000);
@@ -326,7 +326,7 @@ window.applyPanel=(state)=>{
  pivot.visible=!state.hide;
  if(!state.manifest){
    ++revision;latest=null;current=stamp=fingerprint='';pivot.clear();
-   failedMode=null;delete document.body.dataset.ready;el('error').textContent='';el('retry3d').hidden=true;
+   failedMode=null;delete document.body.dataset.ready;
    el('loading').hidden=false;el('loading').textContent=state.text;return;
  }
  const {msg,assets}=state.manifest;

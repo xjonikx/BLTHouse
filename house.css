@@ -19,13 +19,6 @@ button:focus-visible{outline:2px solid #ffd798;outline-offset:-3px}
 #app>.body{display:grid;grid-template-columns:minmax(0,1fr) clamp(312px,28vw,440px);padding:18px 22px;gap:18px}
 #app .viewer{padding:0}
 #app .room-view,#app .side,.modal-box,.interact-pop{border:1px solid #554f43;border-radius:13px;background:#14222c!important;box-shadow:0 8px 22px #0003}
-#app .room-view:after{display:none}
-#app .room-head,#app .room-toolbar{position:absolute;inset:0 0 auto;min-height:53px;padding:9px 14px;align-items:center;background:#111e27;border:none;gap:8px}
-#app .room-toolbar{inset:auto 0 0;display:flex;flex-wrap:wrap}
-#app .badge{padding:2px;border:none;background:none;color:#f1d8ab}
-#app #sceneStatus{color:#a7c7bd;text-align:right}
-#app .canvas{inset:53px 0!important;perspective:none}
-#app .mobile-room{inset:0;transform:none;width:100%;height:100%}
 #app .side{overflow:auto;scrollbar-width:thin;scrollbar-color:#496264 #14222c}
 #app .side-section{padding:20px 22px;border-color:var(--edge);background:none}
 .room-title{margin:6px 0}.desc{margin:0}
@@ -47,32 +40,18 @@ body{overflow:auto}#app{height:auto;min-height:100dvh;display:block;grid-templat
 #app header{padding:12px 14px}#app .meta{gap:6px;flex-wrap:wrap}#app .meta-pill,#authBtn,.scene-tool{padding:7px;font-size:12px}
 #app .tabs{padding:0 6px}#app>.body{display:block;min-width:0;padding:8px}
 #app .viewer{height:clamp(410px,78vw,640px)}#app .side{margin-top:10px;overflow:visible}
-#app .room-person{width:60px}#app .room-head,#app .room-toolbar{padding:6px;gap:4px}
-#app .room-person .state{display:none}#app .room-person .name,.room-object-label{font-size:10px;padding:2px 4px;max-width:80px}
 #app .footer{padding:9px}#app .side-section{padding:15px}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 
 #app .presence-log{padding:9px 11px;color:#b9c9c6}
-#app .native-scene{background:#12110f!important;container-type:size;isolation:isolate}
-.native-scene::before{content:"";position:absolute;inset:0;background:var(--interior) center 73% / cover no-repeat;z-index:-1}
-.native-scene[data-art="InventoryBackground"]::before{background-position:center 75%;filter:brightness(1.95)}
 #app .crest img,#tabs .tab img,.native-action img{object-fit:contain;filter:sepia(1) saturate(1.7) brightness(.91);pointer-events:none}
 #tabs .tab{display:inline-flex;align-items:center;gap:8px;padding:13px 15px}
 #tabs .tab img{width:24px;height:24px}
 #tabs .tab.active img{filter:sepia(1) saturate(2)}
-#app .native-action{padding:9px 14px;max-width:26%;display:flex;align-items:center;gap:11px;text-align:left;background:#12191dd9;border:1px solid #94784b96;box-shadow:0 4px 10px #0005;border-radius:6px;color:#ffe7bd}
-#app .native-action img{width:31px;height:31px}
-#app .native-action img[src*="items/"]{width:60px;height:60px;filter:none}
-#app .native-action .room-object-label{position:static;color:inherit;background:none;border:0;box-shadow:none;padding:0;transform:none;font:16px/1.3 Georgia,serif;width:auto;min-width:0;overflow-wrap:anywhere;white-space:normal;margin:0}
-#app .native-action small{display:block;color:#c5c6b8;font:12px "Segoe UI",sans-serif}
-#app .resident{display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-92%);width:22%;pointer-events:none}
-#app .resident>*{pointer-events:auto}
-#app .resident img.living{height:min(56cqh,42cqw);object-fit:contain;max-width:100%;filter:drop-shadow(3px 7px 5px #000a)}
-#app .resident:hover img.living{filter:drop-shadow(2px 6px 6px #000) brightness(1.16)}
-#app .resident .no-portrait{background:#13191eca;padding:6px;font-size:12px;color:#c6c2b1}
-#app .resident.rendered .no-portrait,#app .resident:not(.rendered) img.living{display:none}
-#app .native-scene:is([data-count="5"],[data-count="6"],[data-count="7"],[data-count="8"]) .resident img.living{height:25cqh}
-#app .room-person .name{display:inline-block;border:1px solid #94784ba8;padding:4px 11px;background:#0d141aed;color:#ffe4ae;border-radius:4px;font:16px Georgia,serif;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#app .room-person .state{color:#f3e8cd;font:13px "Segoe UI";text-shadow:1px 1px 3px #000,-1px -1px 3px #000}
-@media(max-width:850px){#app .native-action{padding:6px 8px;gap:4px;flex-direction:column;text-align:center}#app .native-action .room-object-label{font-size:13px}#app .native-action img{height:20px;width:20px}#app .native-action small{display:none}#app .room-person .name{font-size:13px;padding:3px 6px}#app .native-action img[src*="items/"]{width:32px;height:32px}}
+#rightContent .list-item{flex-wrap:wrap;gap:7px}
+#rightContent .txt{min-width:110px;overflow-wrap:anywhere;flex:1}
+#rightContent .row-acts{display:flex;flex-wrap:wrap;gap:5px}
+#app .btn-sell,#app .btn-inspect{margin:0;border:1px solid #786644;background:#252921;color:#edd9a6;border-radius:6px;padding:7px 10px;cursor:pointer}
+#app button:disabled{opacity:.52;cursor:default}
+#app .presence-log button{margin-left:8px}

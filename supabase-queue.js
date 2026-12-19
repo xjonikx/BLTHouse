@@ -1,5 +1,5 @@
 /* BLT House STATE: Supabase actions + panel DTO (postgres_changes).
- * Atmosphere uses a SEPARATE project — see presence-realtime.js / config.js atmosphere*. */
+ */
 (function () {
   const cfg = () => window.BLT_HOUSE_EXT || {};
   const FETCH_TIMEOUT_MS = 8000;
@@ -7,15 +7,15 @@
 
   function stateUrl() {
     const c = cfg();
-    return String(c.stateSupabaseUrl || c.supabaseUrl || "").trim();
+    return String(c.supabaseUrl || "").trim();
   }
   function stateKey() {
     const c = cfg();
-    return String(c.stateSupabaseAnonKey || c.supabaseAnonKey || "").trim();
+    return String(c.supabaseAnonKey || "").trim();
   }
 
   function enabled() {
-    return !!(stateUrl() && stateKey() && window.supabase);
+    return !!(stateUrl() && stateKey());
   }
 
   let client = null;
@@ -44,10 +44,52 @@
     recover([1200,3200,7500,15000,30000][attempts++]||60000);
   }
 
+  function bounded(request,ms=8000){
+    let timer;
+    return Promise.race([request,new Promise((_,fail)=>{timer=setTimeout(()=>fail(Error('Сервер не ответил вовремя')),ms)})]).finally(()=>clearTimeout(timer));
+  }
+  window.houseRead=bounded;
+  // Read public state over REST even when the realtime library is slow or blocked.
+  function restClient(){
+    const headers={apikey:stateKey()};
+    return {
+      from:table=>({select:fields=>({eq:(name,id)=>{
+        const request=async()=>{
+          const response=await fetchWithTimeout(stateUrl()+'/rest/v1/'+table+'?select='+encodeURIComponent(fields)+'&'+name+'=eq.'+encodeURIComponent(id),{headers,cache:'no-store'});
+          if(!response.ok)throw Error('HTTP '+response.status);
+          return {data:await bounded(response.json())};
+        };
+        return {then:(a,b)=>request().then(a,b),maybeSingle:async()=>({data:(await request()).data[0]})};
+      }})}),
+      channel:name=>{
+        const subscriptions=[];let active,closed=false;
+        return {on(...args){subscriptions.push(args);return this},subscribe(fn){
+          const connect=()=>{
+            if(closed)return;
+            if(window.supabase?.createClient){
+              active=getClient().channel(name);
+              for(const args of subscriptions)active.on(...args);
+              active.subscribe(fn);return;
+            }
+            if(!document.hidden)for(const [,filter,apply] of subscriptions){
+              const [key,id]=filter.filter.split('=eq.');
+              restClient().from(filter.table).select('*').eq(key,id).then(({data})=>{
+                if(!closed)for(const row of data)apply({new:row});
+              },()=>{});
+            }
+            setTimeout(connect,10000);
+          };
+          setTimeout(connect,1400);return this;
+        },unsubscribe(){closed=true;return active?.unsubscribe()}};
+      }
+    };
+  }
   function getClient() {
     if (!enabled()) return null;
     if (client) return client;
+    if(!window.supabase?.createClient)return restClient();
     client = window.supabase.createClient(stateUrl(), stateKey(), {
+      global:{fetch:(url,opts)=>fetchWithTimeout(url,opts)},
       auth: {
         persistSession: false,
         autoRefreshToken: false,
@@ -141,20 +183,24 @@
     const token=window.BLTHouseTwitch?.token;
     if(!token)throw Error("Войди через Twitch");
     const r=await fetchWithTimeout(stateUrl()+"/functions/v1/house",{method:"POST",
-     headers:{"Content-Type":"application/json","apikey":stateKey(),"x-twitch":token},body:JSON.stringify(body)});
+     headers:{"Content-Type":"application/json","apikey":stateKey(),"x-twitch":token},body:JSON.stringify(body),keepalive:body.motion?.clip==="leave"});
     if(r.status===409){const e=Error((await r.json()).error||'Обновите дом');e.status=409;throw e}
     if(!r.ok)throw Error(({401:'Войдите в Twitch заново',403:'Действие доступно владельцу',409:'Обновите связь с игрой'})[r.status]||'Ошибка связи с домом · '+r.status);
-    return r.json();
+    return bounded(r.json());
   };
   async function receive(row){
     if(!row){retryMissing();return null}
     const order=++generation;
     const viewer=window.BLTHouseTwitch?.user?.login||"";
+    if(!lastStateRow&&row.public_house&&row.house_id===parseRoute().houseId){
+      window.sceneData(row);
+      stateHandlers?.onState?.(pickHouseFromRow(row,""));
+    }
     if(viewer&&viewer.toLowerCase()===row.owner_player_id&&window.BLTHouseTwitch?.token){
       try{
         if(row.public_house&&lastStateRow?.owner_house&&row.house_id===lastStateRow.house_id&&row.ts===lastStateRow.ts&&row.run_id===lastStateRow.run_id)
           row={...row,owner_house:lastStateRow.owner_house};
-        else row=await window.houseApi({op:"view",house_id:row.house_id});
+        else row=await bounded(window.houseApi({op:"view",house_id:row.house_id}),9500);
       }
       catch(e){retryMissing();if(lastStateRow?.owner_house&&lastStateRow.owner_player_id===viewer.toLowerCase())return null;
         if(!window.ownerWarning){window.ownerWarning=true;toast('Доступен только просмотр. '+e.message)}}
@@ -167,7 +213,7 @@
       if(older||(same&&Number(row.layout_rev||0)<Number(lastStateRow.layout_rev||0))||(same&&order<generation&&Number(row.manifest?.msg?.time||0)<=Number(lastStateRow.manifest?.msg?.time||0)))
         return pickHouseFromRow(lastStateRow,viewer);
     }
-    if(!row.manifest&&(row.public_house||row.owner_house))retryMissing();
+    if((!row.manifest&&(row.public_house||row.owner_house))||(viewer&&viewer.toLowerCase()===row.owner_player_id&&!row.owner_house))retryMissing();
     else attempts=0;
     lastStateRow=row;
     window.sceneData(row);
@@ -181,7 +227,8 @@
   }
   async function fetchStateRaw(id){
     if(!id)return null;
-    const {data,error}=await getClient().from("blt_house_public").select("*").eq("house_id",id).maybeSingle();
+    const read=db=>bounded(db.from("blt_house_public").select("*").eq("house_id",id).maybeSingle());
+    const {data,error}=await read(getClient()).catch(()=>read(restClient()));
     if(error)throw error;
     return receive(data);
   }
@@ -300,7 +347,7 @@
     async unsubscribeState() {
       if (stateChannel) {
         try {
-          await stateChannel.unsubscribe();
+          await bounded(stateChannel.unsubscribe(),1500);
         } catch (e) {}
         stateChannel = null;
       }
