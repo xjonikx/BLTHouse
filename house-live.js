@@ -20,6 +20,7 @@ const HouseLive = (() => {
   }
   function lost(label) {
     online=false;
+    window.DirectScene?.reset();
     version='';
     finish(false,'Связь прервалась. Проверьте результат перед повтором.');
     images.clear();
@@ -59,13 +60,13 @@ const HouseLive = (() => {
     try {
       endpoint=new URL(url);
       if(endpoint.protocol!=='wss:' && !(endpoint.protocol==='ws:' && ['localhost','127.0.0.1','[::1]'].includes(endpoint.hostname)))throw Error();
-    } catch {return showBoot('Недоступная точка подключения','Проверьте адрес WebSocket в live-config.js');}
+    } catch {return showBoot('Недоступная точка подключения','Сервер дома ещё не настроен');}
     if(!house){
       house=normalize({HouseId:houseId,DisplayName:'BLTHouse',StatusText:'Ждём ответ игры',HouseLevelRoman:'—'});
       renderAll();
     }
     setSync(false,'Подключение…');
-    if(!/^[A-Za-z0-9_-]{1,80}$/.test(houseId))return showBoot('Ошибка ссылки','Проверьте адрес дома.');
+    if(!/^house_[A-Za-z0-9_-]{1,60}$/.test(houseId))return showBoot('Ошибка ссылки','Проверьте адрес дома.');
     let ws;
     try{ws=active=new WebSocket(endpoint);}
     catch{return showBoot('Нет связи','Проверьте адрес WebSocket.');}
@@ -81,6 +82,8 @@ const HouseLive = (() => {
       let msg;
       try{msg=JSON.parse(data);}catch{return;}
       if(msg.type==='alive')return;
+      if(msg.type==='login_failed'){toast('Не удалось подтвердить Twitch. Доступен просмотр.');return;}
+      if(msg.type!=='state')window.DirectScene.receive(msg);
       if(msg.type==='ack'){
         if(pending?.id===msg.id)finish(!!msg.ok,msg.message||(msg.ok?'Выполнено':'Игра отклонила действие'));
         return;
@@ -96,7 +99,7 @@ const HouseLive = (() => {
         const currentIds=new Set([next.ownerHeroId,...next.residents.map(p=>p.heroId),...next.guests.map(p=>p.heroId)]);
         for (const id of images.keys()) if(!currentIds.has(id))images.delete(id);
         attempt=0;online=true;version=msg.version;
-        house=next;
+        house=next;window.DirectScene.receive(msg);
         scheduleRenderAll();
         refreshGameStatusUi();
         if(!pending)setFooter(next.isOwnerViewer?'Вы управляете домом':'Гостевой просмотр');
@@ -140,5 +143,9 @@ const HouseLive = (() => {
     window.addEventListener('pagehide',disconnect);
     window.addEventListener('pageshow',e=>{if(e.persisted)connect();});
   }
-  return {enabled, connect, disconnect, action, mountPictures, images, get online(){return online;}};
+  function send(msg){
+    if(!online||active?.readyState!==1||active.bufferedAmount>32768)return false;
+    active.send(JSON.stringify(msg));return true;
+  }
+  return {enabled, connect, disconnect, send, action, mountPictures, images, get online(){return online;}};
 })();
